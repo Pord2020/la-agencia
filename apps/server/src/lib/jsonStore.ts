@@ -11,6 +11,7 @@ import {
   copyFileSync,
   existsSync,
   fsyncSync,
+  chmodSync,
   openSync,
   readFileSync,
   renameSync,
@@ -19,6 +20,11 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import { ensureDir } from "./paths.js";
+
+export interface JsonWriteOptions {
+  /** Migrations that remove secrets must not copy the old plaintext file. */
+  backup?: boolean;
+}
 
 /** Reads and validates JSON, recovering from the last known-good backup. */
 export function readJson<T>(
@@ -43,7 +49,11 @@ export function readJson<T>(
 }
 
 /** Replaces a JSON file atomically while retaining one recoverable backup. */
-export function writeJsonAtomic(file: string, value: unknown): void {
+export function writeJsonAtomic(
+  file: string,
+  value: unknown,
+  options: JsonWriteOptions = {},
+): void {
   ensureDir(dirname(file));
   const temporary = `${file}.${process.pid}.tmp`;
   const backup = `${file}.bak`;
@@ -56,7 +66,17 @@ export function writeJsonAtomic(file: string, value: unknown): void {
     closeSync(fd);
   }
 
-  if (existsSync(file)) copyFileSync(file, backup);
+  if (options.backup !== false && existsSync(file)) {
+    try {
+      // Never rotate an unreadable primary over the last known-good backup.
+      JSON.parse(readFileSync(file, "utf8"));
+      copyFileSync(file, backup);
+      chmodSync(backup, 0o600);
+    } catch {
+      // The new validated value replaces the damaged primary; the old backup
+      // remains available for the next recovery attempt.
+    }
+  }
   renameSync(temporary, file);
   try {
     const directoryFd = openSync(dirname(file), "r");

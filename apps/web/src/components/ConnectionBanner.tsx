@@ -14,7 +14,7 @@ export function ConnectionBanner({
 }) {
   if (online) return null;
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-ink/85 p-6 backdrop-blur-sm">
+    <div className="modal-layer fixed inset-0 z-[100] flex items-center justify-center p-6">
       <div className="pixel-panel max-w-md p-6 text-center text-ink">
         <div className="font-pixel text-[11px] text-ink mb-3">
           {t(locale, "offlineTitle")}

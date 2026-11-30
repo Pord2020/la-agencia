@@ -19,6 +19,8 @@ import {
 } from "../lib/verification.js";
 import { estimateTokensFromText, recordUsage } from "../lib/costLedger.js";
 import { catalogPromptBlock } from "../lib/resourceCatalog.js";
+import { redactSecrets, safeErrorCode } from "../lib/safeOutput.js";
+import { ensureDir } from "../lib/paths.js";
 
 function introPrefix(level: string): string {
   if (level === "guided") {
@@ -35,9 +37,10 @@ export async function poChat(
   userText: string,
 ): Promise<string> {
   const settings = loadSettings();
+  const safeUserText = redactSecrets(userText);
   const po = loadAgent("product-owner");
   const system = [
-    po?.systemPrompt || "Eres Pau, Product Owner.",
+    po?.systemPrompt || "Eres Pau, Project Manager.",
     introPrefix(settings.introLevel),
     "",
     `Proyecto: ${project.name}`,
@@ -48,13 +51,13 @@ export async function poChat(
     "",
     "Si el usuario describe un producto nuevo, resume goals/users/mustHaves en tu respuesta y sugiere contratar equipo.",
     "Si pide un cambio (ej. botón verde de pagos), indica que el Líder Técnico lo meterá en un sprint y pide confirmación.",
-    catalogPromptBlock(userText),
+    catalogPromptBlock(safeUserText),
   ].join("\n");
 
   project.messages.push({
     id: nanoid(8),
     role: "user",
-    content: userText,
+    content: safeUserText,
     createdAt: new Date().toISOString(),
   });
 
@@ -64,7 +67,7 @@ export async function poChat(
 
   try {
     if (!sub && !settings.llm.apiKey) {
-      reply = offlinePoReply(userText, settings.introLevel, ready);
+      reply = offlinePoReply(safeUserText, settings.introLevel, ready);
     } else {
       publish({
         type: "agent.activity",
@@ -86,15 +89,19 @@ export async function poChat(
       );
     }
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
+    const msg = safeErrorCode(e, "LLM_REQUEST_FAILED");
     if (
       msg === "NO_SUBSCRIPTION" ||
       msg === "NO_API_KEY" ||
       msg === "ADAPTER_NOT_INSTALLED" ||
       msg === "ADAPTER_NOT_LOGGED_IN" ||
-      msg === "ADAPTER_CHAT_FAILED"
+      msg === "ADAPTER_CHAT_FAILED" ||
+      msg === "ADAPTER_COMMAND_FAILED" ||
+      msg === "REQUEST_TOKEN_LIMIT" ||
+      msg === "DAILY_API_BUDGET_EXCEEDED" ||
+      msg === "LLM_PROVIDER_ERROR"
     ) {
-      reply = offlinePoReply(userText, settings.introLevel, ready);
+      reply = offlinePoReply(safeUserText, settings.introLevel, ready);
       if (msg === "ADAPTER_NOT_LOGGED_IN") {
         reply =
           "Casi listo: la herramienta está instalada pero **falta iniciar sesión** con tu cuenta (se abre el navegador, como Netflix).\n\nVe a **Ajustes → Conectar cuenta → Iniciar sesión**, termina el login y vuelve a escribirme.\n\n" +
@@ -105,7 +112,7 @@ export async function poChat(
         "Tuve un problema al hablar con tu suscripción.",
         settings.introLevel === "guided"
           ? "No te preocupes: ve a **Ajustes**, elige tu cuenta (Claude, Grok, Cursor…) y pulsa **Iniciar sesión**. Luego inténtalo otra vez."
-          : `Detalle técnico: ${msg.slice(0, 200)}`,
+          : `Detalle técnico: ${msg}`,
         "",
         "Tu mensaje quedó guardado en el proyecto; lo retomo en cuanto la sesión funcione.",
       ].join("\n");
@@ -113,7 +120,7 @@ export async function poChat(
   }
 
   // Light brief extraction heuristics
-  updateBriefHeuristic(project, userText);
+  updateBriefHeuristic(project, safeUserText);
 
   project.messages.push({
     id: nanoid(8),
@@ -478,12 +485,13 @@ export async function runSprint(
   sprint.report = buildSprintReport(sprint);
   // Persist report for Pau / client
   try {
-    const { writeFileSync, mkdirSync, existsSync } = await import("node:fs");
+    const { writeFileSync } = await import("node:fs");
     const { join } = await import("node:path");
+    ensureDir(join(project.workspacePath, ".agency"));
     const reports = join(project.workspacePath, ".agency", "reports");
-    if (!existsSync(reports)) mkdirSync(reports, { recursive: true });
+    ensureDir(reports);
     const reportPath = join(reports, `sprint-${sprint.number}.md`);
-    writeFileSync(reportPath, sprint.report, "utf8");
+    writeFileSync(reportPath, sprint.report, { encoding: "utf8", mode: 0o600 });
     sprint.reportPath = reportPath;
   } catch {
     /* ignore */

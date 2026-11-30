@@ -30,12 +30,15 @@ metadata ↔ model context.
 
 ## Required controls
 
-- One-time session bootstrap, HttpOnly cookie and origin checks.
+- Backend-validated local session bootstrap, HttpOnly cookie and origin checks.
 - Canonical workspace paths and no shell interpolation.
 - Per-adapter environment allowlist, timeout and cancellation.
 - Persisted permission before sensitive actions.
 - Separate maker and command-based verifier.
 - Explicit public sharing with TTL and revocation.
+- The API session cookie is scoped to `/api`, so a project preview document at
+  `/` cannot receive the Agency bearer merely because it shares loopback and a
+  host with the API. CORS still rejects the preview origin for API calls.
 - Redacted logs, atomic state and recoverable backups.
 - Resource catalog entries are metadata only: they are never cloned, installed
   or executed by refresh. Unknown and incompatible repository licenses are

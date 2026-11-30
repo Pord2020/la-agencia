@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 La Agencia contributors
 // SPDX-License-Identifier: MIT
 
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -17,6 +17,7 @@ import {
   defaultWorkspacesRoot,
   ensureDir,
   agencyDir,
+  assertSafeWorkspace,
 } from "./paths.js";
 import { readJson, writeJsonAtomic } from "./jsonStore.js";
 
@@ -162,10 +163,19 @@ const settingsSchema = z.object({
     pollMinutes: z.number().int().positive(),
     cursorHoursLimit: z.number().positive().optional(),
     cursorHoursUsed: z.number().nonnegative().optional(),
+    dailyApiBudgetUsd: z.number().min(0).max(1000).optional(),
+    maxRequestTokens: z.number().int().min(256).max(32_768).optional(),
   }),
   workspacesRoot: z.string(),
 });
 const projectLocks = new Map<string, Promise<void>>();
+let projectIndexCache:
+  | {
+      signature: string;
+      value: ProjectsIndex;
+      byId: Map<string, { id: string; name: string; path: string }>;
+    }
+  | undefined;
 
 function migrateSettings(input: unknown): AgencySettings {
   const raw =
@@ -276,10 +286,15 @@ export function loadSettings(): AgencySettings {
   // API keys from pre-v0.4 configs are migrated to process memory and removed
   // from disk on the next write. New persistent secrets are not accepted.
   const migratedKey = raw.llm?.apiKey;
-  if (migratedKey && !process.env.LA_AGENCIA_API_KEY) {
-    process.env.LA_AGENCIA_API_KEY = migratedKey;
+  if (migratedKey) {
+    if (!process.env.LA_AGENCIA_API_KEY) {
+      process.env.LA_AGENCIA_API_KEY = migratedKey;
+    }
     delete raw.llm.apiKey;
-    saveSettings(raw);
+    const sanitized = persistedSettings(raw);
+    // Never let the automatic backup retain the legacy plaintext API key.
+    writeJsonAtomic(CONFIG_FILE, sanitized, { backup: false });
+    writeJsonAtomic(`${CONFIG_FILE}.bak`, sanitized, { backup: false });
   }
   return {
     ...DEFAULT_SETTINGS,
@@ -296,14 +311,18 @@ export function loadSettings(): AgencySettings {
   };
 }
 
-export function saveSettings(s: AgencySettings) {
-  ensureDir(CONFIG_DIR);
+function persistedSettings(s: AgencySettings) {
   const persistable = {
     ...s,
     schemaVersion: SETTINGS_SCHEMA_VERSION,
     llm: { ...s.llm, apiKey: undefined },
   };
-  writeJsonAtomic(CONFIG_FILE, settingsSchema.parse(persistable));
+  return settingsSchema.parse(persistable);
+}
+
+export function saveSettings(s: AgencySettings) {
+  ensureDir(CONFIG_DIR);
+  writeJsonAtomic(CONFIG_FILE, persistedSettings(s));
 }
 
 export function publicSettings(s: AgencySettings): AgencySettingsPublic {
@@ -322,19 +341,34 @@ interface ProjectsIndex {
 }
 
 function loadIndex(): ProjectsIndex {
-  return readJson(
+  const signature = existsSync(PROJECTS_INDEX)
+    ? (() => {
+        const stat = statSync(PROJECTS_INDEX);
+        return `${stat.mtimeMs}:${stat.size}`;
+      })()
+    : "missing";
+  if (projectIndexCache?.signature === signature)
+    return projectIndexCache.value;
+  const value = readJson(
     PROJECTS_INDEX,
     z.object({
-      projects: z.array(
-        z.object({ id: z.string(), name: z.string(), path: z.string() }),
-      ),
+      projects: z
+        .array(z.object({ id: z.string(), name: z.string(), path: z.string() }))
+        .max(1_000),
     }),
     { projects: [] },
   );
+  projectIndexCache = {
+    signature,
+    value,
+    byId: new Map(value.projects.map((project) => [project.id, project])),
+  };
+  return value;
 }
 
 function saveIndex(idx: ProjectsIndex) {
   writeJsonAtomic(PROJECTS_INDEX, idx);
+  projectIndexCache = undefined;
 }
 
 export function listProjectMetas() {
@@ -346,7 +380,13 @@ export function projectFile(workspacePath: string) {
 }
 
 export function loadProject(workspacePath: string): Project | null {
-  const f = projectFile(workspacePath);
+  let canonical: string;
+  try {
+    canonical = assertSafeWorkspace(workspacePath);
+  } catch {
+    return null;
+  }
+  const f = projectFile(canonical);
   if (!existsSync(f)) return null;
   try {
     return readJson<Project>(
@@ -360,6 +400,7 @@ export function loadProject(workspacePath: string): Project | null {
 }
 
 export function saveProject(project: Project) {
+  project.workspacePath = assertSafeWorkspace(project.workspacePath);
   ensureDir(agencyDir(project.workspacePath));
   project.schemaVersion = PROJECT_SCHEMA_VERSION;
   const validated = projectSchema.parse(project);
@@ -398,7 +439,8 @@ export async function withProjectLock<T>(
 }
 
 export function getProjectById(id: string): Project | null {
-  const meta = loadIndex().projects.find((p) => p.id === id);
+  loadIndex();
+  const meta = projectIndexCache?.byId.get(id);
   if (!meta) return null;
   return loadProject(meta.path);
 }

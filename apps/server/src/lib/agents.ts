@@ -94,7 +94,7 @@ export function loadPoAgent(): AgentManifest {
   return (
     loadAgent("product-owner") || {
       id: "product-owner",
-      name: "Pau · Product Owner",
+      name: "Pau · Project Manager",
       type: "core",
       category: "leadership",
       role: "product_owner",
@@ -102,7 +102,7 @@ export function loadPoAgent(): AgentManifest {
       default_model_tier: "cheap",
       path: "",
       systemPrompt:
-        "Eres Pau, Product Owner de La Agencia. Hablas en español claro. Guías al usuario sin jerga.",
+        "Eres Pau, Project Manager de La Agencia. Hablas en español claro. Guías al usuario sin jerga.",
     }
   );
 }

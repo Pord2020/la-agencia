@@ -75,7 +75,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-22.04
+            expected_arch: x64
+          - os: macos-15-intel
+            expected_arch: x64
+          - os: macos-14
+            expected_arch: arm64
+          - os: windows-latest
+            expected_arch: x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -95,6 +103,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
       - run: npm ci
+      - name: Verify runner architecture
+        env:
+          EXPECTED_ARCH: ${{ matrix.expected_arch }}
+        run: node -e "if (process.arch !== process.env.EXPECTED_ARCH) { throw new Error('Expected ' + process.env.EXPECTED_ARCH + ', got ' + process.arch); } console.log('Verified ' + process.platform + '/' + process.arch);"
       - run: npm run sidecar:build
       - run: cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml -- --check
       - run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml

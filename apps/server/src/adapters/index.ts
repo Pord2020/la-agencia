@@ -24,9 +24,14 @@ import type {
 import { publish } from "../lib/events.js";
 import { loadSettings } from "../lib/store.js";
 import { candidatePaths, enrichPath, MAC_APPS } from "../lib/pathEnv.js";
-import { estimateTokensFromText, recordUsage } from "../lib/costLedger.js";
+import {
+  assertRequestSize,
+  estimateTokensFromText,
+  recordUsage,
+} from "../lib/costLedger.js";
+import { redactSecrets } from "../lib/safeOutput.js";
 import { fakeAdapterEnabled, fakeCodingResult } from "./fake.js";
-import { assertSafeWorkspace } from "../lib/paths.js";
+import { assertSafeWorkspace, ensureDir } from "../lib/paths.js";
 import {
   applyWorkspaceStage,
   discardWorkspaceStage,
@@ -35,6 +40,53 @@ import {
 
 const execFileAsync = promisify(execFile);
 enrichPath();
+
+function discoveryEnvironment(): NodeJS.ProcessEnv {
+  return {
+    PATH: process.env.PATH || "",
+    LANG: process.env.LANG || "C.UTF-8",
+    LC_ALL: process.env.LC_ALL || "C.UTF-8",
+  };
+}
+
+function loginEnvironment(adapterId: AdapterId): NodeJS.ProcessEnv {
+  const prefixes: Record<AdapterId, string[]> = {
+    "claude-code": ["CLAUDE_"],
+    cursor: ["CURSOR_"],
+    codex: ["CODEX_"],
+    "grok-build": ["XAI_", "GROK_"],
+    kimi: ["KIMI_"],
+    antigravity: [],
+  };
+  const safeNames = new Set([
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "TERM",
+    "COLORTERM",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "XDG_CONFIG_HOME",
+    "TMP",
+    "TEMP",
+    "TMPDIR",
+    "SystemRoot",
+    "ComSpec",
+  ]);
+  return Object.fromEntries(
+    Object.entries(process.env).filter(([key, value]) => {
+      if (!value || /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i.test(key)) {
+        return false;
+      }
+      return (
+        safeNames.has(key) ||
+        prefixes[adapterId].some((prefix) => key.startsWith(prefix))
+      );
+    }),
+  );
+}
 
 const ADAPTER_META: Record<
   AdapterId,
@@ -223,7 +275,7 @@ async function resolveBinary(bins: string[]): Promise<string | null> {
     try {
       const cmd = process.platform === "win32" ? "where" : "which";
       const { stdout } = await execFileAsync(cmd, [candidate], {
-        env: process.env,
+        env: discoveryEnvironment(),
         timeout: 3000,
       });
       const line = stdout.trim().split("\n")[0];
@@ -240,7 +292,7 @@ async function version(path: string): Promise<string | undefined> {
     try {
       const { stdout, stderr } = await execFileAsync(path, args, {
         timeout: 5000,
-        env: process.env,
+        env: discoveryEnvironment(),
       });
       const t = (stdout || stderr).trim().split("\n")[0];
       if (t) return t.slice(0, 100);
@@ -384,27 +436,32 @@ export async function runCodingJob(
 }> {
   enrichPath();
   const cwd = assertSafeWorkspace(job.cwd);
+  assertRequestSize(loadSettings(), job.prompt, 0);
+  ensureDir(join(cwd, ".agency"));
   const jobsDir = join(cwd, ".agency", "jobs");
-  if (!existsSync(jobsDir)) mkdirSync(jobsDir, { recursive: true });
+  ensureDir(jobsDir);
   const briefPath = join(jobsDir, `${job.taskId}.md`);
   writeFileSync(
     briefPath,
     `# Coding job ${job.taskId}\n\nAdapter: ${job.adapterId}\n\n${job.prompt}\n`,
-    "utf8",
+    { encoding: "utf8", mode: 0o600 },
   );
 
   const meta = ADAPTER_META[job.adapterId];
   if (fakeAdapterEnabled()) {
     const startedAt = Date.now();
     const stage = prepareWorkspaceStage(cwd, job.taskId);
-    const output = fakeCodingResult(job.prompt);
+    const output = redactSecrets(fakeCodingResult(job.prompt));
     writeFileSync(
       join(stage.workspace, "la-agencia-fake-delivery.txt"),
       `${output}\n`,
-      "utf8",
+      { encoding: "utf8", mode: 0o600 },
     );
     const applied = applyWorkspaceStage(stage);
-    writeFileSync(join(jobsDir, `${job.taskId}.log`), output, "utf8");
+    writeFileSync(join(jobsDir, `${job.taskId}.log`), output, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
     recordUsage({
       agentId: `coding:${job.adapterId}`,
       label: `Coding · ${meta.name}`,
@@ -535,7 +592,7 @@ export async function runCodingJob(
       env: runtime.environment(job.adapterId, stage.stageDirectory),
       signal: job.signal,
     });
-    const output = (stdout || stderr || "").slice(0, 50000);
+    const output = redactSecrets((stdout || stderr || "").slice(0, 50000));
     const applied = applyWorkspaceStage(stage);
     recordUsage({
       agentId: `coding:${job.adapterId}`,
@@ -562,7 +619,7 @@ export async function runCodingJob(
       ]
         .filter(Boolean)
         .join("\n"),
-      "utf8",
+      { encoding: "utf8", mode: 0o600 },
     );
     if (!applied.ok) {
       return {
@@ -579,7 +636,7 @@ export async function runCodingJob(
     });
     return { ok: true, mode: "cli", output };
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
+    const msg = redactSecrets(e instanceof Error ? e.message : String(e));
     discardWorkspaceStage(stage);
     recordUsage({
       agentId: `coding:${job.adapterId}`,
@@ -593,7 +650,10 @@ export async function runCodingJob(
       outcome: job.signal?.aborted ? "cancelled" : "failed",
       errorCode: job.signal?.aborted ? "CANCELLED" : "ADAPTER_FAILED",
     });
-    writeFileSync(join(jobsDir, `${job.taskId}.error.log`), msg, "utf8");
+    writeFileSync(join(jobsDir, `${job.taskId}.error.log`), msg, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
     return { ok: false, mode: "cli", output: msg };
   }
 }
@@ -702,7 +762,7 @@ export async function startAdapterLogin(
     });
     return {
       ok: true,
-      message: `Abrí **${meta.name}**. Entra con tu cuenta (como Netflix). Cuando termines, vuelve a La Agencia y habla con Pau o Ana.`,
+      message: `Abrí **${meta.name}**. Entra con tu cuenta (como Netflix). Cuando termines, vuelve a La Agencia y habla con Pau o Leo.`,
     };
   }
 
@@ -720,7 +780,7 @@ export async function startAdapterLogin(
     runtime.launch(binPath, args, {
       detached: true,
       stdio: "ignore",
-      env: process.env,
+      env: loginEnvironment(id),
     });
   }
 

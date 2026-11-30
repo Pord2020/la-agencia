@@ -88,4 +88,24 @@ describe("workspace stage", () => {
     });
     discardWorkspaceStage(symlinkStage);
   });
+
+  it("rejects common credential files and inline provider tokens", () => {
+    const root = workspace();
+    writeFileSync(
+      join(root, ".npmrc"),
+      "//registry.npmjs.org/:_authToken=secret\n",
+    );
+    const stage = prepareWorkspaceStage(root, "npmrc");
+    expect(existsSync(join(stage.workspace, ".npmrc"))).toBe(false);
+    discardWorkspaceStage(stage);
+
+    rmSync(join(root, ".npmrc"));
+    writeFileSync(
+      join(root, "source.txt"),
+      "GITHUB_TOKEN=ghp_1234567890123456\n",
+    );
+    expect(() => prepareWorkspaceStage(root, "inline")).toThrow(
+      "STAGE_SECRET_REJECTED",
+    );
+  });
 });

@@ -8,6 +8,8 @@ import type { QueueItem } from "@la-agencia/shared";
 import { agencyDir, ensureDir } from "./paths.js";
 import { readJson, writeJsonAtomic } from "./jsonStore.js";
 
+const MAX_QUEUE_ITEMS = 500;
+
 function queuePath(workspace: string) {
   return join(agencyDir(workspace), "queue.json");
 }
@@ -16,18 +18,20 @@ export function loadQueue(workspace: string): QueueItem[] {
   ensureDir(agencyDir(workspace));
   return readJson(
     queuePath(workspace),
-    z.array(
-      z.custom<QueueItem>((value) =>
-        Boolean(value && typeof value === "object"),
-      ),
-    ),
+    z
+      .array(
+        z.custom<QueueItem>((value) =>
+          Boolean(value && typeof value === "object"),
+        ),
+      )
+      .max(MAX_QUEUE_ITEMS),
     [],
   );
 }
 
 export function saveQueue(workspace: string, items: QueueItem[]) {
   ensureDir(agencyDir(workspace));
-  writeJsonAtomic(queuePath(workspace), items);
+  writeJsonAtomic(queuePath(workspace), items.slice(-MAX_QUEUE_ITEMS));
 }
 
 export function enqueue(

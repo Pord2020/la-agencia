@@ -49,6 +49,7 @@ import { subscribe, getRecent, publish } from "./lib/events.js";
 import {
   listReadySubscriptions,
   pickSubscriptionAdapter,
+  validateLlmBaseUrl,
 } from "./llm/client.js";
 import { FLOOR_LEADERS } from "./lib/leaders.js";
 import { loadQueue } from "./lib/queue.js";
@@ -56,6 +57,8 @@ import { enrichPath } from "./lib/pathEnv.js";
 import type { OfficeDesk } from "@la-agencia/shared";
 import { CONFIG_DIR, WEB_DIST_ROOT } from "./lib/paths.js";
 import { getDayCostReport } from "./lib/costLedger.js";
+import { logEvent } from "./lib/logger.js";
+import { checkRateLimit, RATE_LIMIT_POLICIES } from "./lib/rateLimit.js";
 import {
   consumePermission,
   getPermission,
@@ -128,6 +131,22 @@ const adapterIdSchema = z.enum([
   "antigravity",
 ]);
 
+function rateLimitScope(path: string, method: string): string {
+  if (path === "/api/session") return "session";
+  if (path === "/api/events") return "sse";
+  if (path.includes("/chat")) return "chat";
+  if (
+    path.includes("/refresh") ||
+    path.includes("/sprints/") ||
+    path.includes("/preview") ||
+    path.includes("/catalog/install") ||
+    path.includes("/resource-installations")
+  ) {
+    return "heavy";
+  }
+  return method === "GET" || method === "HEAD" ? "read" : "write";
+}
+
 function canonicalImportPath(input: string): string {
   if (!isAbsolute(input)) throw new Error("IMPORT_PATH_NOT_ABSOLUTE");
   const canonical = realpathSync(resolve(input));
@@ -140,6 +159,16 @@ function canonicalImportPath(input: string): string {
     throw new Error("IMPORT_PATH_TOO_BROAD");
   }
   return canonical;
+}
+
+function canonicalWorkspaceRoot(input: string): string {
+  if (!isAbsolute(input)) throw new Error("WORKSPACE_ROOT_NOT_ABSOLUTE");
+  const candidate = resolve(input);
+  if (candidate === parse(candidate).root || candidate === resolve(homedir())) {
+    throw new Error("WORKSPACE_ROOT_TOO_BROAD");
+  }
+  ensureDir(candidate);
+  return canonicalImportPath(candidate);
 }
 
 export function bootstrapToken(): string {
@@ -185,8 +214,22 @@ app.use(
 app.use("/api/*", async (c, next) => {
   const path = c.req.path;
   if (path === "/api/health") return next();
+  const scope = rateLimitScope(path, c.req.method);
+  const rate = checkRateLimit(c.req.raw, scope, RATE_LIMIT_POLICIES[scope]);
+  if (!rate.allowed) {
+    logEvent("warn", "rate_limit.blocked", { path, scope });
+    c.header("Retry-After", String(rate.retryAfterSeconds));
+    return c.json(
+      {
+        code: "RATE_LIMITED",
+        message: "Demasiadas solicitudes. Reintenta más tarde.",
+      },
+      429,
+    );
+  }
   const origin = c.req.header("origin");
-  if (origin && !allowedOrigins.has(origin)) {
+  const mutating = !["GET", "HEAD", "OPTIONS"].includes(c.req.method);
+  if ((mutating && !origin) || (origin && !allowedOrigins.has(origin))) {
     return c.json(
       { code: "ORIGIN_DENIED", message: "Origen no autorizado." },
       403,
@@ -223,13 +266,21 @@ app.post("/api/session", async (c) => {
   setCookie(c, "agency_session", SESSION_TOKEN, {
     httpOnly: true,
     sameSite: "Strict",
-    path: "/",
+    // Keep the bearer away from project preview documents served at `/`.
+    path: "/api",
     maxAge: 12 * 60 * 60,
   });
   return c.json({ ok: true });
 });
 
 app.get("/api/health", async (c) => {
+  const healthToken = c.req.header("x-agency-health-token");
+  if (healthToken && healthToken !== SESSION_TOKEN) {
+    return c.json(
+      { code: "UNAUTHORIZED", message: "Health check no válido." },
+      401,
+    );
+  }
   return c.json({
     ok: true,
     name: "La Agencia",
@@ -296,6 +347,8 @@ app.put("/api/settings", async (c) => {
           pollMinutes: z.number().int().min(1).max(1440).optional(),
           cursorHoursLimit: z.number().positive().max(10000).optional(),
           cursorHoursUsed: z.number().min(0).max(10000).optional(),
+          dailyApiBudgetUsd: z.number().min(0).max(1000).optional(),
+          maxRequestTokens: z.number().int().min(256).max(32_768).optional(),
         })
         .optional(),
       modelsByTier: z
@@ -310,7 +363,6 @@ app.put("/api/settings", async (c) => {
       {
         code: "INVALID_SETTINGS",
         message: "Ajustes inválidos.",
-        details: parsed.error.flatten(),
       },
       400,
     );
@@ -329,7 +381,33 @@ app.put("/api/settings", async (c) => {
     modelsByTier: { ...cur.modelsByTier, ...body.modelsByTier },
     enabledAdapters: body.enabledAdapters ?? cur.enabledAdapters,
   };
+  try {
+    validateLlmBaseUrl(next);
+  } catch (error) {
+    const code =
+      error instanceof Error ? error.message : "LLM_BASE_URL_INVALID";
+    return c.json(
+      {
+        code: /^[A-Z][A-Z0-9_]+$/.test(code) ? code : "LLM_BASE_URL_INVALID",
+        message: "La URL del proveedor no está permitida.",
+      },
+      400,
+    );
+  }
   if (!next.workspacesRoot) next.workspacesRoot = defaultWorkspacesRoot();
+  else {
+    try {
+      next.workspacesRoot = canonicalWorkspaceRoot(next.workspacesRoot);
+    } catch {
+      return c.json(
+        {
+          code: "INVALID_WORKSPACES_ROOT",
+          message: "La raíz de proyectos no es una carpeta segura.",
+        },
+        400,
+      );
+    }
+  }
   saveSettings(next);
   publish({ type: "log", message: "Ajustes guardados localmente." });
   return c.json(publicSettings(next));
@@ -365,11 +443,11 @@ app.post("/api/adapters/:id/login", async (c) => {
       message: result.message,
     });
     return c.json(result);
-  } catch (e) {
+  } catch {
     return c.json(
       {
         code: "ADAPTER_LOGIN_FAILED",
-        message: e instanceof Error ? e.message : "No se pudo iniciar sesión",
+        message: "No se pudo iniciar sesión de forma segura.",
       },
       400,
     );
@@ -412,7 +490,6 @@ app.get("/api/catalog", (c) => {
       {
         code: "INVALID_CATALOG_QUERY",
         message: "Búsqueda de biblioteca inválida.",
-        details: parsed.error.flatten(),
       },
       400,
     );
@@ -547,12 +624,11 @@ app.post("/api/catalog/install", async (c) => {
       projectId: project.id,
     });
     return c.json({ installation }, 201);
-  } catch (error) {
+  } catch {
     return c.json(
       {
         code: "RESOURCE_INSTALL_FAILED",
         message: "El recurso no superó la adquisición segura.",
-        details: error instanceof Error ? error.message : String(error),
       },
       400,
     );
@@ -717,12 +793,11 @@ app.post("/api/resource-installations/activate", async (c) => {
       parsed.data.projectId,
     );
     return c.json({ installation: activated });
-  } catch (error) {
+  } catch {
     return c.json(
       {
         code: "RESOURCE_ACTIVATION_FAILED",
         message: "La versión no superó la comprobación de integridad.",
-        details: error instanceof Error ? error.message : String(error),
       },
       409,
     );
@@ -783,12 +858,22 @@ app.post("/api/projects", async (c) => {
       );
     }
   } else {
-    ensureDir(settings.workspacesRoot || defaultWorkspacesRoot());
-    workspacePath = join(
-      settings.workspacesRoot || defaultWorkspacesRoot(),
-      `${slug}-${nanoid(4)}`,
-    );
-    mkdirSync(workspacePath, { recursive: true });
+    try {
+      const root = canonicalWorkspaceRoot(
+        settings.workspacesRoot || defaultWorkspacesRoot(),
+      );
+      workspacePath = join(root, `${slug}-${nanoid(4)}`);
+      mkdirSync(workspacePath, { recursive: true, mode: 0o700 });
+      workspacePath = canonicalImportPath(workspacePath);
+    } catch {
+      return c.json(
+        {
+          code: "INVALID_WORKSPACES_ROOT",
+          message: "La raíz de proyectos no es una carpeta segura.",
+        },
+        400,
+      );
+    }
     // seed minimal readme
     const { writeFileSync } = await import("node:fs");
     writeFileSync(
@@ -798,7 +883,17 @@ app.post("/api/projects", async (c) => {
     );
   }
 
-  ensureDir(join(workspacePath, ".agency"));
+  try {
+    ensureDir(join(workspacePath, ".agency"));
+  } catch {
+    return c.json(
+      {
+        code: "UNSAFE_PROJECT_STATE",
+        message: "No se pudo preparar el estado privado del proyecto.",
+      },
+      400,
+    );
+  }
 
   const settingsNow = loadSettings();
   const project: Project = {
@@ -838,7 +933,7 @@ app.post("/api/projects", async (c) => {
         role: "assistant",
         agentId: "pau",
         content:
-          "¡Bienvenido! Soy **Pau** (Product Owner).\n\nCamina por la oficina y acércate a alguien. Pulsa **F** o **A** para hablar:\n· **Pau** — negocio y entregas\n· **Alex** — técnico (orquesta al equipo)\n· **Ana** — cuentas y pasos manuales (GitHub, AWS…)\n\nLos demás líderes (Maya, Leo, Nora, Sam) llevan marketing, diseño, legal y QA. Los subagentes trabajan en suboficinas: tú solo hablas con líderes.",
+          "¡Bienvenido! Soy **Pau**, Project Manager. Junto a la entrada encontrarás nuestra sala:\n· **Pau** — organiza y prioriza el proyecto\n· **Leo** — te explica y ayuda a configurar lo que el equipo necesita\n\nTambién puedes hablar con Alex, Maya, Ana, Nora y Sam en sus departamentos. Los especialistas trabajan con ellos.",
         createdAt: new Date().toISOString(),
       },
     ],
@@ -914,12 +1009,11 @@ app.post("/api/projects/:id/todos/:todoId/complete", async (c) => {
       return completeUserTodo(current, c.req.param("todoId"));
     });
     return c.json(updated);
-  } catch (e) {
+  } catch {
     return c.json(
       {
         code: "TODO_UPDATE_FAILED",
         message: "No se pudo actualizar la tarea.",
-        details: e instanceof Error ? e.message : String(e),
       },
       400,
     );
@@ -1019,7 +1113,17 @@ app.patch("/api/offices/:id", async (c) => {
 
 // ── Cost (jornada / equivalente API) ───────────────────────
 app.get("/api/cost/today", (c) => {
-  return c.json(getDayCostReport());
+  const report = getDayCostReport();
+  const dailyApiBudgetUsd = loadSettings().usage.dailyApiBudgetUsd ?? 25;
+  return c.json({
+    ...report,
+    dailyApiBudgetUsd,
+    budgetRemainingUsd: Math.max(0, dailyApiBudgetUsd - report.estimatedUsd),
+    budgetPercentUsed:
+      dailyApiBudgetUsd > 0
+        ? Math.min(1, report.estimatedUsd / dailyApiBudgetUsd)
+        : 1,
+  });
 });
 
 // ── Permissions ────────────────────────────────────────────
@@ -1120,7 +1224,7 @@ app.post("/api/projects/:id/preview", async (c) => {
     );
   }
   const parsed = z
-    .object({})
+    .object({ permissionRequestId: z.string().optional() })
     .strict()
     .safeParse(await c.req.json().catch(() => ({})));
   if (!parsed.success) {
@@ -1132,6 +1236,45 @@ app.post("/api/projects/:id/preview", async (c) => {
       400,
     );
   }
+  if (!parsed.data.permissionRequestId) {
+    const permission = requestPermission({
+      projectId: project.id,
+      kind: "shell_dangerous",
+      agentId: "alex",
+      title: "Ejecutar la preview local",
+      summary:
+        "Se ejecutará el script preview/dev del proyecto en un proceso local aislado de secretos.",
+      technicalDetail: project.workspacePath,
+    });
+    return c.json({ permission: permission.request }, 202);
+  }
+  const permission = getPermission(parsed.data.permissionRequestId);
+  if (
+    !permission ||
+    permission.projectId !== project.id ||
+    permission.kind !== "shell_dangerous" ||
+    permission.status !== "allowed"
+  ) {
+    return c.json(
+      { code: "PREVIEW_NOT_ALLOWED", message: "Falta un permiso válido." },
+      403,
+    );
+  }
+  if (
+    !consumePermission({
+      id: permission.id,
+      projectId: project.id,
+      kind: "shell_dangerous",
+    })
+  ) {
+    return c.json(
+      {
+        code: "PREVIEW_PERMISSION_USED",
+        message: "El permiso ya fue utilizado.",
+      },
+      409,
+    );
+  }
   try {
     const handle = await startLocalPreview({
       projectId: project.id,
@@ -1141,12 +1284,11 @@ app.post("/api/projects/:id/preview", async (c) => {
       { preview: handle, clientMessage: "La preview local está lista." },
       201,
     );
-  } catch (error) {
+  } catch {
     return c.json(
       {
         code: "PREVIEW_FAILED",
         message: "No se pudo iniciar una preview segura.",
-        details: error instanceof Error ? error.message : String(error),
       },
       400,
     );
@@ -1185,7 +1327,10 @@ app.post("/api/projects/:id/preview/share", async (c) => {
       agentId: "alex",
       title: "Compartir preview públicamente",
       summary: `La preview será pública durante ${parsed.data.ttlMinutes} minutos.`,
-      technicalDetail: getPreview(project.id)?.localUrl,
+      technicalDetail: JSON.stringify({
+        localUrl: getPreview(project.id)?.localUrl,
+        ttlMinutes: parsed.data.ttlMinutes,
+      }),
     });
     return c.json({ permission: permission.request }, 202);
   }
@@ -1198,6 +1343,25 @@ app.post("/api/projects/:id/preview/share", async (c) => {
   ) {
     return c.json(
       { code: "SHARE_NOT_ALLOWED", message: "Falta un permiso válido." },
+      403,
+    );
+  }
+  let approvedTtl: number;
+  try {
+    const details = JSON.parse(permission.technicalDetail || "{}");
+    if (details.ttlMinutes !== parsed.data.ttlMinutes) {
+      return c.json(
+        {
+          code: "SHARE_PARAMETERS_CHANGED",
+          message: "El permiso no coincide con la duración solicitada.",
+        },
+        409,
+      );
+    }
+    approvedTtl = details.ttlMinutes;
+  } catch {
+    return c.json(
+      { code: "SHARE_PERMISSION_INVALID", message: "Permiso inválido." },
       403,
     );
   }
@@ -1218,15 +1382,14 @@ app.post("/api/projects/:id/preview/share", async (c) => {
   }
   try {
     return c.json(
-      { preview: await sharePreview(project.id, parsed.data.ttlMinutes) },
+      { preview: await sharePreview(project.id, approvedTtl) },
       201,
     );
-  } catch (error) {
+  } catch {
     return c.json(
       {
         code: "SHARE_FAILED",
         message: "No se pudo compartir la preview.",
-        details: error instanceof Error ? error.message : String(error),
       },
       400,
     );
@@ -1429,12 +1592,11 @@ app.post("/api/projects/:id/sprints/:sprintId/feedback", async (c) => {
       return { sprint, project: getProjectById(project.id) };
     });
     return c.json(result);
-  } catch (e) {
+  } catch {
     return c.json(
       {
         code: "FEEDBACK_FAILED",
         message: "No se pudo registrar el feedback.",
-        details: e instanceof Error ? e.message : String(e),
       },
       400,
     );
@@ -1532,7 +1694,11 @@ if (existsSync(WEB_DIST_ROOT)) {
 }
 
 app.onError((error, c) => {
-  console.error(error);
+  logEvent("error", "api.error", {
+    method: c.req.method,
+    path: c.req.path,
+    errorType: error instanceof Error ? error.name : "UnknownError",
+  });
   return c.json(
     { code: "INTERNAL_ERROR", message: "Error interno del runtime." },
     500,

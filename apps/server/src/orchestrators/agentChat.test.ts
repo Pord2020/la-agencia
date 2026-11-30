@@ -116,7 +116,7 @@ describe("leader chat", () => {
     );
     const updated = await completeUserTodo(input, "todo-1");
     expect(updated.userTodos?.[0].status).toBe("done");
-    expect(updated.messages.at(-1)?.agentId).toBe("ana");
+    expect(updated.messages.at(-1)?.agentId).toBe("leo");
   });
 
   it("uses the advanced API path while tracking busy state and usage", async () => {
@@ -157,6 +157,8 @@ describe("leader chat", () => {
     );
     expect(result.reply).toContain("no pude usar tu suscripción");
     expect(result.project.busyAgentIds).toEqual([]);
-    expect(result.project.messages.at(-1)?.content).toContain("503");
+    expect(result.project.messages.at(-1)?.content).toContain(
+      "LLM_PROVIDER_ERROR",
+    );
   });
 });

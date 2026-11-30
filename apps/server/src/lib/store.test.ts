@@ -78,6 +78,9 @@ describe("project store", () => {
     expect(migrated.schemaVersion).toBe(1);
     expect(migrated.llm.apiKey).toBe("test-only-key");
     expect(readFileSync(CONFIG_FILE, "utf8")).not.toContain("test-only-key");
+    expect(readFileSync(`${CONFIG_FILE}.bak`, "utf8")).not.toContain(
+      "test-only-key",
+    );
     delete process.env.LA_AGENCIA_API_KEY;
     saveSettings({ ...migrated, llm: { ...migrated.llm, apiKey: undefined } });
   });
@@ -102,5 +105,23 @@ describe("project store", () => {
     releaseFirst();
     await Promise.all([first, second]);
     expect(events).toEqual(["first:start", "first:end", "second"]);
+  });
+
+  it("removes a legacy key even when the environment already has one", () => {
+    writeFileSync(
+      CONFIG_FILE,
+      JSON.stringify({
+        ...loadSettings(),
+        llm: { ...loadSettings().llm, apiKey: "legacy-key" },
+      }),
+    );
+    process.env.LA_AGENCIA_API_KEY = "current-environment-key";
+    const loaded = loadSettings();
+    expect(loaded.llm.apiKey).toBe("current-environment-key");
+    expect(readFileSync(CONFIG_FILE, "utf8")).not.toContain("legacy-key");
+    expect(readFileSync(`${CONFIG_FILE}.bak`, "utf8")).not.toContain(
+      "legacy-key",
+    );
+    delete process.env.LA_AGENCIA_API_KEY;
   });
 });

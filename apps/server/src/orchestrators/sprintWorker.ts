@@ -12,6 +12,7 @@ import {
   updateOperation,
 } from "../lib/operations.js";
 import { getProjectById, withProjectLock } from "../lib/store.js";
+import { safeErrorCode } from "../lib/safeOutput.js";
 import { runSprint } from "./po-techlead.js";
 
 const active = new Map<string, AbortController>();
@@ -64,9 +65,7 @@ async function execute(
     const current = getOperation(operationId);
     const message = timedOut
       ? "OPERATION_TIMEOUT"
-      : error instanceof Error
-        ? error.message.slice(0, 500)
-        : String(error).slice(0, 500);
+      : safeErrorCode(error, "OPERATION_FAILED");
     if (current && current.attempts < current.maxAttempts && !timedOut) {
       updateOperation(operationId, {
         status: "queued",

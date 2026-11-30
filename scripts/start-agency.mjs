@@ -46,9 +46,11 @@ let serverProcess;
 let stopping = false;
 let restartCount = 0;
 
-async function health() {
+async function health(token) {
   try {
-    const response = await fetch(`${BASE_URL}/api/health`);
+    const response = await fetch(`${BASE_URL}/api/health`, {
+      headers: token ? { "x-agency-health-token": token } : undefined,
+    });
     if (!response.ok) return false;
     const body = await response.json();
     return body?.ok === true && body?.name === "La Agencia";
@@ -57,10 +59,10 @@ async function health() {
   }
 }
 
-async function waitForHealth(timeoutMs = 45_000) {
+async function waitForHealth(timeoutMs = 45_000, token = SESSION_TOKEN) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (await health()) return true;
+    if (await health(token)) return true;
     await sleep(300);
   }
   return false;

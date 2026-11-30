@@ -7,7 +7,7 @@
  */
 
 import { serve } from "@hono/node-server";
-import { app, bootstrapToken, startBackgroundTasks } from "./app.js";
+import { app, startBackgroundTasks } from "./app.js";
 import { loadCatalog } from "./lib/agents.js";
 import { watchParentProcess } from "./lib/parentWatchdog.js";
 import { stopAllPreviews } from "./lib/tunnel.js";
@@ -21,7 +21,7 @@ startBackgroundTasks();
 console.log(`La Agencia server → http://127.0.0.1:${port}`);
 console.log(`Agentes cargados: ${loadCatalog().count}`);
 if (!process.env.AGENCY_SESSION_TOKEN) {
-  console.log(`Token de arranque local: ${bootstrapToken()}`);
+  console.log("Sesión local disponible solo a través del launcher seguro.");
 }
 const server = serve({ fetch: app.fetch, port, hostname: "127.0.0.1" });
 

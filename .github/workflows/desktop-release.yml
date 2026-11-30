@@ -15,14 +15,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            label: macos
+          - os: macos-15-intel
+            label: macos-intel
+            expected_arch: x64
+            tauri_args: ""
+          - os: macos-14
+            label: macos-apple-silicon
+            expected_arch: arm64
             tauri_args: ""
           - os: ubuntu-22.04
             label: linux
+            expected_arch: x64
             tauri_args: ""
           - os: windows-latest
             label: windows
+            expected_arch: x64
             tauri_args: "--config src-tauri/tauri.windows-ci.conf.json"
     runs-on: ${{ matrix.os }}
     env:
@@ -55,6 +62,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xvfb
       - run: npm ci
+      - name: Verify runner architecture
+        env:
+          EXPECTED_ARCH: ${{ matrix.expected_arch }}
+        run: node -e "if (process.arch !== process.env.EXPECTED_ARCH) { throw new Error('Expected ' + process.env.EXPECTED_ARCH + ', got ' + process.arch); } console.log('Verified ' + process.platform + '/' + process.arch);"
       - run: python -m pip install 'reuse[charset-normalizer]==6.2.0'
       - name: Refuse unsigned updater artifacts
         shell: bash

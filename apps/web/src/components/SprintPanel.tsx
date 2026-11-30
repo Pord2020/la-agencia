@@ -32,59 +32,71 @@ export function SprintPanel({
   busy: boolean;
 }) {
   const epics = project.epics || [];
-  const currentEpic = epics.find((e) => e.status === "doing") || epics[0];
+  const currentEpic = epics.find((epic) => epic.status === "doing") || epics[0];
   const epicSprints = project.sprints.filter(
-    (s) => !currentEpic || s.epicId === currentEpic?.id || !s.epicId,
+    (sprint) =>
+      !currentEpic || sprint.epicId === currentEpic.id || !sprint.epicId,
   );
   const latest = project.sprints[project.sprints.length - 1] as
     SprintDTO | undefined;
+  const statusLabels: Record<string, { es: string; en: string }> = {
+    todo: { es: "Pendiente", en: "Pending" },
+    doing: { es: "En curso", en: "In progress" },
+    done: { es: "Listo", en: "Done" },
+    blocked: { es: "Bloqueado", en: "Blocked" },
+  };
 
   return (
-    <div className="pixel-panel flex h-full flex-col overflow-hidden text-ink">
-      <div className="border-b-4 border-ink bg-cream-dark px-3 py-2 font-pixel text-[9px]">
-        {t(locale, "sprints")}
-      </div>
-      <div className="flex-1 space-y-3 overflow-auto p-3 text-sm">
-        {/* Epic progress checks */}
+    <section className="pixel-panel flex h-full flex-col overflow-hidden text-ink">
+      <header className="border-b-2 border-ink bg-cream-dark px-4 py-3">
+        <h2 className="text-lg font-semibold">{t(locale, "sprints")}</h2>
+        <p className="mt-1 text-xs leading-relaxed text-ink-soft">
+          {locale === "en"
+            ? "Plan, run and review one delivery at a time."
+            : "Planifica, ejecuta y revisa una entrega a la vez."}
+        </p>
+      </header>
+
+      <div className="flex-1 space-y-4 overflow-auto p-4 text-sm">
         {currentEpic && (
-          <div className="border-2 border-ink p-2 bg-cream-dark/40">
-            <div className="text-xs font-semibold">
+          <section className="border border-ink/30 bg-cream-dark/40 p-3">
+            <h3 className="text-sm font-semibold">
               {t(locale, "epic")} {currentEpic.order}: {currentEpic.title}
-            </div>
-            <div className="mt-2 flex flex-wrap gap-1">
-              {(epicSprints.length ? epicSprints : project.sprints).map((s) => {
-                const done = s.status === "done";
-                const active = s.status === "running" || s.status === "review";
-                return (
-                  <div
-                    key={s.id}
-                    title={s.goal}
-                    className={`flex h-7 w-7 items-center justify-center border-2 border-ink text-[10px] font-bold ${
-                      done
-                        ? "bg-green-300 line-through"
-                        : active
-                          ? "bg-sun animate-pulse"
-                          : "bg-white"
-                    }`}
-                  >
-                    {done ? "✓" : s.number}
-                  </div>
-                );
-              })}
-              {!project.sprints.length && (
-                <span className="text-xs text-ink-soft">—</span>
+            </h3>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {(epicSprints.length ? epicSprints : project.sprints).map(
+                (sprint) => {
+                  const done = sprint.status === "done";
+                  const active =
+                    sprint.status === "running" || sprint.status === "review";
+                  return (
+                    <div
+                      key={sprint.id}
+                      title={sprint.goal}
+                      className={`flex h-8 w-8 items-center justify-center border-2 text-xs font-bold ${
+                        done
+                          ? "border-ink bg-ink text-cream"
+                          : active
+                            ? "border-sun bg-white"
+                            : "border-ink/40 bg-white"
+                      }`}
+                    >
+                      {done ? "✓" : sprint.number}
+                    </div>
+                  );
+                },
               )}
             </div>
             {latest && (
-              <div className="mt-1 text-[11px] text-ink-soft">
+              <p className="mt-2 text-xs leading-relaxed text-ink-soft">
                 {t(locale, "sprintOf")} {latest.number}
                 {epicSprints.length > 0
-                  ? ` ${t(locale, "of")} ~${Math.max(epicSprints.length, latest.number)}`
+                  ? ` ${t(locale, "of")} ${Math.max(epicSprints.length, latest.number)}`
                   : ""}
-                : {latest.goal.slice(0, 60)}
-              </div>
+                : {latest.goal.slice(0, 80)}
+              </p>
             )}
-          </div>
+          </section>
         )}
 
         <button
@@ -96,18 +108,23 @@ export function SprintPanel({
           {t(locale, "planSprint")}
         </button>
 
-        <div className="border-2 border-ink p-2 text-[11px]">
-          <div className="mb-1 font-semibold">
-            {locale === "en" ? "Safe preview" : "Preview segura"}
-          </div>
+        <section className="border border-ink/30 p-3 text-xs">
+          <h3 className="mb-2 text-sm font-semibold">
+            {locale === "en" ? "Safe preview" : "Vista previa segura"}
+          </h3>
+          <p className="mb-3 leading-relaxed text-ink-soft">
+            {locale === "en"
+              ? "Open the work locally first. Public sharing always asks for permission."
+              : "Abre el trabajo en tu equipo primero. Compartirlo públicamente siempre pide permiso."}
+          </p>
           {!preview ? (
             <button
               type="button"
-              className="pixel-btn w-full text-[7px]"
+              className="pixel-btn w-full"
               disabled={busy}
               onClick={onStartPreview}
             >
-              {locale === "en" ? "Start local preview" : "Abrir preview local"}
+              {locale === "en" ? "Open local preview" : "Abrir vista local"}
             </button>
           ) : (
             <>
@@ -117,30 +134,30 @@ export function SprintPanel({
                 target="_blank"
                 rel="noreferrer"
               >
-                {preview.publicUrl || preview.localUrl}
+                {locale === "en" ? "Open preview" : "Abrir vista previa"}
               </a>
               {preview.mode === "shared" ? (
-                <>
-                  <div className="my-1 text-ink-soft">
+                <div className="mt-3">
+                  <p className="mb-2 text-ink-soft">
                     {locale === "en" ? "Public until" : "Pública hasta"}{" "}
                     {preview.shareExpiresAt
                       ? new Date(preview.shareExpiresAt).toLocaleTimeString()
                       : "—"}
-                  </div>
+                  </p>
                   <button
                     type="button"
-                    className="pixel-btn w-full text-[7px]"
+                    className="pixel-btn w-full"
                     onClick={onStopShare}
                   >
                     {locale === "en"
                       ? "Close public link"
                       : "Cerrar enlace público"}
                   </button>
-                </>
+                </div>
               ) : (
                 <button
                   type="button"
-                  className="pixel-btn w-full text-[7px]"
+                  className="pixel-btn mt-3 w-full"
                   onClick={onSharePreview}
                 >
                   {locale === "en"
@@ -150,84 +167,69 @@ export function SprintPanel({
               )}
             </>
           )}
-        </div>
+        </section>
 
         {project.sprints
           .slice()
           .reverse()
-          .map((s) => (
-            <div key={s.id} className="border-2 border-ink p-2">
-              <div className="font-semibold text-xs">
-                #{s.number}{" "}
-                <span
-                  className={
-                    s.status === "done"
-                      ? "line-through text-green-800"
-                      : s.status === "running"
-                        ? "text-amber-800"
-                        : ""
-                  }
-                >
-                  {s.goal}
-                </span>
-              </div>
-              <ul className="mt-1 space-y-0.5 text-[11px]">
-                {s.tasks.map((task) => (
-                  <li key={task.id} className="flex gap-1">
-                    <span>
-                      {task.status === "done"
-                        ? "☑"
-                        : task.status === "doing"
-                          ? "◐"
-                          : task.status === "blocked"
-                            ? "☒"
-                            : "☐"}
+          .map((sprint) => (
+            <article key={sprint.id} className="border border-ink/30 p-3">
+              <h3 className="text-sm font-semibold leading-relaxed">
+                #{sprint.number} {sprint.goal}
+              </h3>
+              <ul className="mt-3 space-y-2 text-xs">
+                {sprint.tasks.map((task) => (
+                  <li key={task.id} className="grid grid-cols-[72px_1fr] gap-2">
+                    <span className="font-semibold text-ink-soft">
+                      {statusLabels[task.status]?.[locale] || task.status}
                     </span>
-                    <span
-                      className={
-                        task.status === "done" ? "line-through opacity-70" : ""
-                      }
-                    >
-                      {task.title}
-                    </span>
+                    <span>{task.title}</span>
                   </li>
                 ))}
               </ul>
-              {s.reportPath && (
-                <div className="mt-1 text-[10px] text-ink-soft">
-                  📄 {s.reportPath}
-                </div>
+              {sprint.reportPath && (
+                <p
+                  className="mt-3 text-xs text-ink-soft"
+                  title={sprint.reportPath}
+                >
+                  {locale === "en" ? "Report saved" : "Informe guardado"}
+                </p>
               )}
-              <div className="mt-2 flex flex-wrap gap-1">
-                {s.status === "planned" && (
+              <div className="mt-3 flex flex-wrap gap-2">
+                {sprint.status === "planned" && (
                   <button
                     type="button"
-                    className="pixel-btn pixel-btn-primary text-[7px]"
+                    className="pixel-btn pixel-btn-primary"
                     disabled={busy}
-                    onClick={() => onRun(s.id)}
+                    onClick={() => onRun(sprint.id)}
                   >
                     {t(locale, "runSprint")}
                   </button>
                 )}
-                {(s.status === "review" || s.status === "running") && (
+                {(sprint.status === "review" ||
+                  sprint.status === "running") && (
                   <>
                     <button
                       type="button"
-                      className="pixel-btn pixel-btn-primary text-[7px]"
+                      className="pixel-btn pixel-btn-primary"
                       disabled={busy}
                       onClick={() =>
-                        onFeedback(s.id, "approve", "Todo bien, aprobamos.")
+                        onFeedback(
+                          sprint.id,
+                          "approve",
+                          "Todo bien, aprobamos.",
+                        )
                       }
                     >
                       {t(locale, "approve")}
                     </button>
                     <button
                       type="button"
-                      className="pixel-btn text-[7px]"
+                      className="pixel-btn"
                       disabled={busy}
                       onClick={() =>
                         onFeedback(
-                          s.id,
+                          sprint.id,
                           "request_changes",
                           "Necesitamos cambios.",
                         )
@@ -238,9 +240,9 @@ export function SprintPanel({
                   </>
                 )}
               </div>
-            </div>
+            </article>
           ))}
       </div>
-    </div>
+    </section>
   );
 }

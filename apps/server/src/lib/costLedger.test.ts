@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "vitest";
-import { getDayCostReport, recordUsage } from "./costLedger.js";
+import { DEFAULT_SETTINGS } from "@la-agencia/shared";
+import {
+  assertModelBudget,
+  assertRequestSize,
+  getDayCostReport,
+  recordUsage,
+} from "./costLedger.js";
 
 describe("cost ledger", () => {
   it("counts successful, failed and cancelled invocations honestly", () => {
@@ -33,5 +39,32 @@ describe("cost ledger", () => {
     });
     expect(report.samples).toBeGreaterThanOrEqual(3);
     expect(report.estimatedUsd).toBeGreaterThan(0);
+  });
+
+  it("blocks a request that exceeds the configured token ceiling", () => {
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      usage: { ...DEFAULT_SETTINGS.usage, maxRequestTokens: 256 },
+    };
+
+    expect(() => assertRequestSize(settings, "x".repeat(1_100), 2_048)).toThrow(
+      "REQUEST_TOKEN_LIMIT",
+    );
+  });
+
+  it("blocks direct-provider calls when the daily budget is exhausted", () => {
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      llm: { ...DEFAULT_SETTINGS.llm, apiKey: "test-api-key" },
+      usage: {
+        ...DEFAULT_SETTINGS.usage,
+        dailyApiBudgetUsd: 0,
+        maxRequestTokens: 12_000,
+      },
+    };
+
+    expect(() => assertModelBudget(settings, "short prompt", 32)).toThrow(
+      "DAILY_API_BUDGET_EXCEEDED",
+    );
   });
 });

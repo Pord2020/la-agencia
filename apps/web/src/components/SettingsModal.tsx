@@ -166,7 +166,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="absolute inset-0 z-50 flex items-center justify-center bg-ink/70 p-4 backdrop-blur-sm">
+    <div className="modal-layer absolute inset-0 z-50 flex items-center justify-center p-4">
       <div className="pixel-panel max-h-[90vh] w-full max-w-2xl overflow-auto p-5">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="font-pixel text-[11px] text-ink">
@@ -182,10 +182,8 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         ) : (
           <div className="space-y-5 text-sm text-ink">
             <div
-              className={`border-4 p-3 text-xs ${
-                chatReady
-                  ? "border-green-800 bg-green-50"
-                  : "border-amber-700 bg-amber-50"
+              className={`border-2 bg-cream-dark/40 p-3 text-xs ${
+                chatReady ? "border-ink" : "border-ink/40"
               }`}
             >
               {chatReady ? (
@@ -210,7 +208,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                 1. ¿Qué suscripción quieres usar?
               </h3>
               <p className="mb-3 text-xs text-ink-soft">
-                Pau (el Product Owner) y el equipo de programación usan{" "}
+                Pau (el Project Manager), Leo y el equipo de programación usan{" "}
                 <em>la misma</em> cuenta. Tú solo eliges y entras una vez.
               </p>
               <div className="space-y-2">
@@ -243,13 +241,13 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                             </div>
                             <div className="mt-1 text-[11px]">
                               {det?.installed ? (
-                                <span className="text-green-800">
-                                  Instalado en este ordenador ✓
+                                <span className="font-semibold text-ink">
+                                  Disponible en este ordenador
                                 </span>
                               ) : (
-                                <span className="text-amber-800">
-                                  Aún no instalado — al iniciar sesión te
-                                  diremos cómo
+                                <span className="text-ink-soft">
+                                  No está instalado. Al iniciar sesión te
+                                  mostraremos los pasos.
                                 </span>
                               )}
                             </div>

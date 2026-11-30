@@ -117,7 +117,7 @@ export function ResourceCatalogPanel({
   );
 
   return (
-    <div className="absolute inset-0 z-40 flex items-center justify-center bg-ink/60 p-4 backdrop-blur-sm">
+    <div className="modal-layer absolute inset-0 z-40 flex items-center justify-center p-4">
       <div className="pixel-panel flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden text-ink">
         <div className="flex flex-wrap items-center gap-3 border-b-4 border-ink bg-cream-dark px-4 py-3">
           <div className="min-w-48 flex-1">
@@ -230,7 +230,8 @@ export function ResourceCatalogPanel({
                     </span>
                   </div>
                   <span className="text-[10px] text-ink-soft">
-                    ★ {item.stars.toLocaleString()} · {item.license}
+                    {item.stars.toLocaleString()}{" "}
+                    {locale === "en" ? "stars" : "estrellas"} · {item.license}
                   </span>
                 </div>
                 <h3 className="mt-2 break-words font-semibold">{item.name}</h3>
@@ -250,10 +251,15 @@ export function ResourceCatalogPanel({
                     ))}
                 </div>
                 {item.riskFlags.includes("license-review-required") && (
-                  <p className="mt-2 text-[10px] text-amber-800">
+                  <p className="mt-2 text-[10px] text-ink-soft">
+                    <strong>
+                      {locale === "en"
+                        ? "License review:"
+                        : "Revisión de licencia:"}
+                    </strong>{" "}
                     {locale === "en"
-                      ? "Review this skill's own license before installing."
-                      : "Revisa la licencia propia del skill antes de instalar."}
+                      ? "check this skill's own license before installing."
+                      : "comprueba la licencia propia del skill antes de instalar."}
                   </p>
                 )}
                 {item.riskFlags.some(
@@ -272,7 +278,7 @@ export function ResourceCatalogPanel({
                       .map((flag) => (
                         <span
                           key={flag}
-                          className="border border-amber-700/40 bg-amber-50 px-1.5 py-0.5 text-[9px] text-amber-900"
+                          className="border border-ink/30 bg-cream-dark px-1.5 py-0.5 text-[9px] text-ink"
                         >
                           {riskLabel(flag, locale)}
                         </span>
@@ -285,7 +291,7 @@ export function ResourceCatalogPanel({
                   target="_blank"
                   rel="noreferrer"
                 >
-                  {locale === "en" ? "View source ↗" : "Ver fuente ↗"}
+                  {locale === "en" ? "View source" : "Ver fuente"}
                 </a>
                 {activeInstallations.has(item.id) ? (
                   <div className="mt-3 border-t border-ink/20 pt-2">

@@ -1,7 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 La Agencia contributors -->
 <!-- SPDX-License-Identifier: MIT -->
 
-# Distribución dual experimental
+# Distribución dual
 
 La Agencia se ofrece en **dos formas**. Ambas usan el **mismo código** de producto
 (`apps/web` + `apps/server` + `agents/`).
@@ -19,7 +19,7 @@ npm run agency
 - Ideal para desarrollo y para quien ya tiene Node
 - Supervisa el servidor y aplica reintentos acotados
 
-## 2. Desktop — recomendada para pruebas No-TI
+## 2. Desktop — recomendada para usuarios No-TI
 
 El shell nativo v0.4 incluye el sidecar autocontenido, política CSP, instancia
 única y supervisor. Una persona abre un icono; no ejecuta `npm`, no recuerda
@@ -41,6 +41,22 @@ Los builds locales quedan en
 siendo experimentales. La automatización pública exige firma/notarización
 configurada, manifiestos de updater firmados y una prueba de
 instalación/arranque por plataforma antes de adjuntar artefactos.
+
+### Matriz de plataformas objetivo
+
+| Plataforma | Arquitectura | Estado de build |
+|---|---|---|
+| Windows | x64 | CI y smoke de instalación |
+| macOS | Intel (x86_64) | CI y smoke separados |
+| macOS | Apple Silicon (arm64) | CI y smoke separados |
+
+El shell Tauri y el sidecar usan un puerto loopback efímero, token en memoria
+y una CSP restrictiva. La matriz de release debe conservar una ejecución
+separada para Intel y Apple Silicon: que el workflow termine en un Mac no
+demuestra por sí solo que ambas arquitecturas hayan arrancado.
+
+El updater no instala ni reinicia en segundo plano; la actualización requiere
+una acción explícita con un artefacto firmado.
 
 ## Automatización de releases
 

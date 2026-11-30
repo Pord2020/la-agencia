@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { app, bootstrapToken } from "./app.js";
 import { createSprintOperation, getOperation } from "./lib/operations.js";
 import { requestPermission } from "./lib/permissions.js";
+import { resetRateLimits } from "./lib/rateLimit.js";
 
 async function sessionCookie(): Promise<string> {
   const response = await app.request("/api/session", {
@@ -97,6 +98,20 @@ describe("local API security", () => {
     expect(response.status).toBe(403);
   });
 
+  it("rejects state-changing requests without an Origin header", async () => {
+    const cookie = await sessionCookie();
+    const response = await app.request("/api/settings", {
+      method: "PUT",
+      headers: {
+        Cookie: cookie,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({}),
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ code: "ORIGIN_DENIED" });
+  });
+
   it("rejects an untrusted origin while establishing a session", async () => {
     const response = await app.request("/api/session", {
       method: "POST",
@@ -108,6 +123,31 @@ describe("local API security", () => {
     });
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({ code: "ORIGIN_DENIED" });
+  });
+
+  it("rate-limits repeated session attempts", async () => {
+    resetRateLimits();
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      await app.request("/api/session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://localhost:5173",
+        },
+        body: JSON.stringify({ token: "x".repeat(32) }),
+      });
+    }
+    const blocked = await app.request("/api/session", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost:5173",
+      },
+      body: JSON.stringify({ token: "x".repeat(32) }),
+    });
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers.get("retry-after")).toBeTruthy();
+    resetRateLimits();
   });
 
   it("validates catalog filters and serves a metadata-only catalog", async () => {
@@ -595,7 +635,7 @@ describe("local API security", () => {
           body: "{}",
         })
       ).status,
-    ).toBe(400);
+    ).toBe(202);
     expect(
       (
         await authenticated(`/api/projects/${created.id}/preview`, cookie, {

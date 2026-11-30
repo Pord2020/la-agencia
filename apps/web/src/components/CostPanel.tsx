@@ -10,6 +10,9 @@ import { useEffect, useState } from "react";
 interface DayCost {
   plainSummary: string;
   estimatedUsd: number;
+  dailyApiBudgetUsd: number;
+  budgetRemainingUsd: number;
+  budgetPercentUsed: number;
   totalInputTokens: number;
   totalOutputTokens: number;
   byAgent: Array<{
@@ -41,7 +44,7 @@ export function CostPanel({
   if (!open) return null;
 
   return (
-    <div className="absolute inset-0 z-50 flex items-center justify-center bg-ink/60 p-4 backdrop-blur-sm">
+    <div className="modal-layer absolute inset-0 z-50 flex items-center justify-center p-4">
       <div className="pixel-panel w-full max-w-lg max-h-[85vh] overflow-auto p-5 text-ink">
         <div className="flex items-center justify-between mb-3">
           <h2 className="font-pixel text-[10px]">Gasto de la jornada</h2>
@@ -64,6 +67,32 @@ export function CostPanel({
               <div className="text-[10px] text-ink-soft mt-1">
                 No es un cobro extra: pagas tu suscripción fija.
               </div>
+            </div>
+            <div className="border border-ink/40 p-2 mb-3 text-xs">
+              <div className="flex justify-between gap-3">
+                <span>Tope diario API</span>
+                <span className="font-semibold">
+                  ${data.dailyApiBudgetUsd.toFixed(2)}
+                </span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span>Disponible estimado</span>
+                <span className="font-semibold">
+                  ${data.budgetRemainingUsd.toFixed(2)}
+                </span>
+              </div>
+              <div className="mt-1 h-2 border border-ink bg-paper">
+                <div
+                  className={`h-full ${data.budgetPercentUsed >= 1 ? "bg-ink" : "bg-sky"}`}
+                  style={{
+                    width: `${Math.round(data.budgetPercentUsed * 100)}%`,
+                  }}
+                />
+              </div>
+              <p className="text-[10px] text-ink-soft mt-1">
+                Las llamadas directas se bloquean al alcanzar el tope; las
+                suscripciones se muestran como equivalente estimado.
+              </p>
             </div>
             <table className="w-full text-xs border-collapse">
               <thead>

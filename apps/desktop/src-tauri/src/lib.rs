@@ -22,7 +22,6 @@ use tauri_plugin_shell::{
     process::{CommandChild, CommandEvent},
     ShellExt,
 };
-use tauri_plugin_updater::UpdaterExt;
 
 const MAX_RESTARTS: usize = 5;
 
@@ -43,7 +42,7 @@ fn available_port() -> std::io::Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
-fn runtime_healthy(port: u16) -> bool {
+fn runtime_healthy(port: u16, token: &str) -> bool {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(250)) else {
         return false;
@@ -51,7 +50,12 @@ fn runtime_healthy(port: u16) -> bool {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
     if stream
-        .write_all(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .write_all(
+            format!(
+                "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Agency-Health-Token: {token}\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
         .is_err()
     {
         return false;
@@ -62,9 +66,9 @@ fn runtime_healthy(port: u16) -> bool {
         && response.contains("\"name\":\"La Agencia\"")
 }
 
-async fn wait_for_runtime(port: u16) -> bool {
+async fn wait_for_runtime(port: u16, token: &str) -> bool {
     for _ in 0..150 {
-        if runtime_healthy(port) {
+        if runtime_healthy(port, token) {
             return true;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -89,31 +93,6 @@ fn show_startup_failure(app: &tauri::AppHandle, message: &str) {
         let _ = window.show();
         let _ = window.set_focus();
     }
-}
-
-async fn install_verified_update(app: tauri::AppHandle) {
-    let updater = match app.updater() {
-        Ok(updater) => updater,
-        Err(error) => {
-            eprintln!("Unable to initialize updater: {error}");
-            return;
-        }
-    };
-    let update = match updater.check().await {
-        Ok(update) => update,
-        Err(error) => {
-            eprintln!("Unable to check for updates: {error}");
-            return;
-        }
-    };
-    let Some(update) = update else {
-        return;
-    };
-    if let Err(error) = update.download_and_install(|_, _| {}, || {}).await {
-        eprintln!("Unable to install verified update: {error}");
-        return;
-    }
-    app.restart();
 }
 
 async fn supervise_runtime(app: tauri::AppHandle, token: String, port: u16) {
@@ -171,7 +150,7 @@ async fn supervise_runtime(app: tauri::AppHandle, token: String, port: u16) {
             *slot = Some(child);
         }
 
-        if wait_for_runtime(port).await {
+        if wait_for_runtime(port, &token).await {
             failures = 0;
             if !state.navigated.swap(true, Ordering::SeqCst) {
                 if let Some(window) = app.get_webview_window("main") {
@@ -238,11 +217,9 @@ pub fn run() {
         })
         .setup(|app| {
             let handle = app.handle().clone();
-            let updater_handle = handle.clone();
             let token = session_token();
             let port = available_port()?;
             tauri::async_runtime::spawn(supervise_runtime(handle, token, port));
-            tauri::async_runtime::spawn(install_verified_update(updater_handle));
             Ok(())
         })
         .build(tauri::generate_context!())

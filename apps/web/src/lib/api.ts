@@ -265,9 +265,17 @@ export const api = {
   preview: (id: string) =>
     req<{ preview: PreviewDTO | null }>(`/api/projects/${id}/preview`),
   startPreview: (id: string) =>
+    req<{ preview?: PreviewDTO; permission?: { id: string } }>(
+      `/api/projects/${id}/preview`,
+      {
+        method: "POST",
+        body: "{}",
+      },
+    ),
+  confirmPreviewStart: (id: string, permissionRequestId: string) =>
     req<{ preview: PreviewDTO }>(`/api/projects/${id}/preview`, {
       method: "POST",
-      body: "{}",
+      body: JSON.stringify({ permissionRequestId }),
     }),
   requestPreviewShare: (id: string, ttlMinutes = 30) =>
     req<{ permission: { id: string } }>(`/api/projects/${id}/preview/share`, {

@@ -17,12 +17,10 @@ import {
   type NPCPlacement,
 } from "./pixel/engine";
 import {
-  DESK_SLOTS,
-  LEADER_SLOTS,
-  PO_SLOT,
-  DEPARTMENT_LABELS,
-  CANVAS_W,
-  CANVAS_H,
+  DEPARTMENT_AREAS,
+  OFFICE_AREAS,
+  PLAYER_SPAWN,
+  ROOM_VISUALS,
 } from "./pixel/office";
 import { BootScreen } from "./components/BootScreen";
 import { SettingsModal } from "./components/SettingsModal";
@@ -37,6 +35,8 @@ import {
 } from "./components/PermissionModal";
 import { CostPanel } from "./components/CostPanel";
 import { ResourceCatalogPanel } from "./components/ResourceCatalogPanel";
+import { OfficeMiniMap } from "./components/OfficeMiniMap";
+import { OfficeActivityBar } from "./components/OfficeActivityBar";
 import { api, type PreviewDTO, type ProjectDTO } from "./lib/api";
 import { lookForAgent, PLAYER_PALETTE, PO_PALETTE } from "./lib/palettes";
 import { sfx } from "./lib/sfx";
@@ -49,62 +49,9 @@ import {
   toggleAmbientMusic,
 } from "./lib/music";
 import type { WorkPose } from "./pixel/sprites";
+import { FLOOR_LEADERS, FLOOR_SPECIALISTS, TEAM_BY_ID } from "./lib/team";
 
 type Phase = "boot" | "office";
-
-const LEADER_META: Record<
-  string,
-  { name: string; nameEn: string; role: string; roleEn: string; slot?: number }
-> = {
-  pau: {
-    name: "Pau",
-    nameEn: "Pau",
-    role: "Product Owner",
-    roleEn: "Product Owner",
-  },
-  alex: {
-    name: "Alex",
-    nameEn: "Alex",
-    role: "Líder Técnico",
-    roleEn: "Tech Lead",
-    slot: 0,
-  },
-  maya: {
-    name: "Maya",
-    nameEn: "Maya",
-    role: "Líder Marketing",
-    roleEn: "Marketing Lead",
-    slot: 1,
-  },
-  leo: {
-    name: "Leo",
-    nameEn: "Leo",
-    role: "Líder Diseño",
-    roleEn: "Design Lead",
-    slot: 2,
-  },
-  nora: {
-    name: "Nora",
-    nameEn: "Nora",
-    role: "Líder Legal",
-    roleEn: "Legal Lead",
-    slot: 3,
-  },
-  sam: {
-    name: "Sam",
-    nameEn: "Sam",
-    role: "Líder QA",
-    roleEn: "QA Lead",
-    slot: 4,
-  },
-  ana: {
-    name: "Ana",
-    nameEn: "Ana",
-    role: "Asistente",
-    roleEn: "Assistant",
-    slot: 5,
-  },
-};
 
 export default function App() {
   const [phase, setPhase] = useState<Phase>("boot");
@@ -115,9 +62,9 @@ export default function App() {
   const [events, setEvents] = useState<string[]>([]);
   const [showSettings, setShowSettings] = useState(false);
   const [showAgents, setShowAgents] = useState(false);
-  const [showSprints, setShowSprints] = useState(true);
+  const [showSprints, setShowSprints] = useState(false);
   const [showTodos, setShowTodos] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
   const [offices, setOffices] = useState<
     Array<{
       id: string;
@@ -137,7 +84,12 @@ export default function App() {
   const [musicOn, setMusicOn] = useState(false);
   const [subConnected, setSubConnected] = useState(false);
   const [preview, setPreview] = useState<PreviewDTO | null>(null);
+  const [currentAreaId, setCurrentAreaId] = useState("hall");
+  const [playerTile, setPlayerTile] = useState({ ...PLAYER_SPAWN });
+  const [arrivalAreaId, setArrivalAreaId] = useState<string | null>(null);
   const engineRef = useRef<EngineHandle>(null);
+  const mapViewportRef = useRef<HTMLDivElement>(null);
+  const arrivalTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const ping = useCallback(async () => {
     try {
@@ -159,6 +111,42 @@ export default function App() {
     const iv = setInterval(() => void ping(), 4000);
     return () => clearInterval(iv);
   }, [ping]);
+
+  useEffect(() => {
+    if (phase !== "office") return;
+    const centerViewport = () => {
+      const viewport = mapViewportRef.current;
+      if (!viewport) return;
+      viewport.scrollLeft = Math.max(
+        0,
+        (viewport.scrollWidth - viewport.clientWidth) / 2,
+      );
+    };
+    const frame = requestAnimationFrame(centerViewport);
+    window.addEventListener("resize", centerViewport);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("resize", centerViewport);
+    };
+  }, [phase]);
+
+  useEffect(
+    () => () => {
+      if (arrivalTimeoutRef.current) clearTimeout(arrivalTimeoutRef.current);
+    },
+    [],
+  );
+
+  const handleAreaChange = useCallback((areaId: string) => {
+    setCurrentAreaId(areaId);
+    if (arrivalTimeoutRef.current) clearTimeout(arrivalTimeoutRef.current);
+    if (areaId === "hall") {
+      setArrivalAreaId(null);
+      return;
+    }
+    setArrivalAreaId(areaId);
+    arrivalTimeoutRef.current = setTimeout(() => setArrivalAreaId(null), 2400);
+  }, []);
 
   useEffect(() => {
     void api
@@ -310,10 +298,6 @@ export default function App() {
       if (p.locale) setLocale(p.locale);
       setProject(p);
       setPhase("office");
-      setTimeout(
-        () => engineRef.current?.walkTo(PO_SLOT.x, PO_SLOT.y + 2),
-        400,
-      );
     } catch (e) {
       alert(e instanceof Error ? e.message : "Error");
     } finally {
@@ -324,48 +308,64 @@ export default function App() {
   const npcs: NPCPlacement[] = useMemo(() => {
     if (!project) return [];
     const busyIds = new Set(project.busyAgentIds || []);
-    const leaders = ["alex", "maya", "leo", "nora", "sam", "ana"];
-    const list: NPCPlacement[] = leaders.map((id, i) => {
-      const look = lookForAgent(id, i);
-      const slot = LEADER_SLOTS[id] ?? i;
+    const list: NPCPlacement[] = FLOOR_LEADERS.map((member, index) => {
+      const look = lookForAgent(member.id, index);
+      const slot = member.slotIndex ?? index;
       return {
-        id,
+        id: member.id,
         slotIndex: slot,
         palette: look.palette,
         accessory: look.accessory,
-        hasNew: !busyIds.has(id),
-        busy: busyIds.has(id),
-        pose: (busyIds.has(id) ? "think" : "idle") as WorkPose,
+        hasNew: !busyIds.has(member.id),
+        busy: busyIds.has(member.id),
+        pose: (busyIds.has(member.id) ? "think" : "idle") as WorkPose,
         interactable: true,
-        displayName: LEADER_META[id]?.name,
+        displayName: member.name,
+        roleLabel:
+          member.id === "leo"
+            ? locale === "en"
+              ? "User assistant"
+              : "Asistente"
+            : locale === "en"
+              ? member.roleEn
+              : member.role,
       };
     });
-    // Sub-office workers (visible, not talkable)
+
     const workersBusy = project.status === "sprinting" || busyIds.size > 0;
-    list.push({
-      id: "worker-fe",
-      slotIndex: 6,
-      palette: lookForAgent("frontend", 6).palette,
-      accessory: "none",
-      hasNew: false,
-      busy: workersBusy,
-      pose: workersBusy ? "type" : "idle",
-      interactable: false,
-      displayName: "Dev",
-    });
-    list.push({
-      id: "worker-be",
-      slotIndex: 7,
-      palette: lookForAgent("backend", 7).palette,
-      accessory: "glasses",
-      hasNew: false,
-      busy: workersBusy,
-      pose: workersBusy ? "type" : "idle",
-      interactable: false,
-      displayName: "Dev",
+    FLOOR_SPECIALISTS.forEach((member, index) => {
+      const slotIndex = member.slotIndex ?? FLOOR_LEADERS.length + index;
+      const look = lookForAgent(member.id, slotIndex);
+      const supervisorBusy = member.supervisorId
+        ? busyIds.has(member.supervisorId)
+        : false;
+      list.push({
+        id: member.id,
+        slotIndex,
+        palette: look.palette,
+        accessory: look.accessory,
+        hasNew: false,
+        busy: workersBusy || supervisorBusy,
+        pose: workersBusy || supervisorBusy ? "type" : "idle",
+        interactable: false,
+        displayName: member.name,
+        roleLabel: locale === "en" ? member.roleEn : member.role,
+      });
     });
     return list;
-  }, [project]);
+  }, [locale, project]);
+
+  const activeAreaIds = useMemo(
+    () => [
+      ...new Set(
+        npcs
+          .filter((npc) => npc.busy)
+          .map((npc) => TEAM_BY_ID[npc.id]?.department)
+          .filter((areaId): areaId is string => Boolean(areaId)),
+      ),
+    ],
+    [npcs],
+  );
 
   const openTalk = (leaderId: string) => {
     if (!project) return;
@@ -383,12 +383,19 @@ export default function App() {
       .slice(-4)
       .map((m) => m.content);
     if (msgs.length === 0) {
-      const meta = LEADER_META[leaderId];
-      const name = locale === "en" ? meta?.nameEn : meta?.name;
+      const profile = TEAM_BY_ID[leaderId];
+      const description =
+        locale === "en" ? profile?.descriptionEn : profile?.description;
+      const example =
+        locale === "en" ? profile?.askExampleEn : profile?.askExample;
       setDialogueLines([
-        locale === "en"
-          ? `Hi, I'm ${name}. How can I help?`
-          : `Hola, soy ${name}. ¿En qué te ayudo?`,
+        description ||
+          (locale === "en" ? "How can I help?" : "¿En qué te ayudo?"),
+        example
+          ? locale === "en"
+            ? `For example: “${example}”`
+            : `Por ejemplo: “${example}”`
+          : "",
       ]);
     } else {
       setDialogueLines(msgs.slice(-2));
@@ -406,17 +413,45 @@ export default function App() {
       return;
     }
     if (id.startsWith("worker:")) {
-      setTalkingTo("hint");
-      setDialogueLines([t(locale, "workerHint")]);
+      const workerId = id.slice(7);
+      const profile = TEAM_BY_ID[workerId];
+      const supervisor = profile?.supervisorId
+        ? TEAM_BY_ID[profile.supervisorId]
+        : null;
+      setTalkingTo(workerId);
+      setDialogueLines([
+        locale === "en"
+          ? profile?.descriptionEn || t(locale, "workerHint")
+          : profile?.description || t(locale, "workerHint"),
+        locale === "en"
+          ? `Works with ${supervisor?.name || "the department lead"}. ${profile?.askExampleEn || ""}`
+          : `Trabaja junto a ${supervisor?.name || "la persona responsable del área"}. ${profile?.askExample || ""}`,
+      ]);
       return;
     }
     if (id === "whiteboard") {
       setShowSprints(true);
+      setShowTodos(false);
       setTalkingTo("pau");
       setDialogueLines([
         locale === "en"
           ? "That's the sprint board. Check progress with the boxes."
           : "Esa es la pizarra de sprints. Mira los checks de avance.",
+      ]);
+      return;
+    }
+    if (id === "book") {
+      setShowLibrary(true);
+      return;
+    }
+    if (id === "kitchen") {
+      setShowTodos(true);
+      setShowSprints(false);
+      setTalkingTo("ana");
+      setDialogueLines([
+        locale === "en"
+          ? "This is the operations room. I keep the steps that require your participation in My tasks."
+          : "Esta es la sala de operaciones. En Mis pendientes guardo los pasos que necesitan tu participación.",
       ]);
     }
   };
@@ -427,7 +462,8 @@ export default function App() {
       !chatInput.trim() ||
       busy ||
       !talkingTo ||
-      talkingTo === "hint"
+      talkingTo === "hint" ||
+      !TEAM_BY_ID[talkingTo]?.talksToUser
     )
       return;
     const msg = chatInput.trim();
@@ -499,7 +535,29 @@ export default function App() {
   };
 
   const speaker =
-    talkingTo && talkingTo !== "hint" ? LEADER_META[talkingTo] : null;
+    talkingTo && talkingTo !== "hint" ? TEAM_BY_ID[talkingTo] : null;
+  const currentArea =
+    OFFICE_AREAS.find((area) => area.id === currentAreaId) ??
+    OFFICE_AREAS[OFFICE_AREAS.length - 1];
+  const arrivalArea = arrivalAreaId
+    ? OFFICE_AREAS.find((area) => area.id === arrivalAreaId)
+    : null;
+  const isExampleProject = /^demo\b/i.test(project?.name || "");
+  const projectDisplayName =
+    project?.name.replace(/^demo\s*/i, "").trim() ||
+    (locale === "en" ? "My project" : "Mi proyecto");
+  const statusLabels: Record<string, { es: string; en: string }> = {
+    setup: { es: "Preparando el equipo", en: "Preparing the team" },
+    idle: { es: "Sin trabajo activo", en: "No active work" },
+    planning: { es: "Planificando", en: "Planning" },
+    sprinting: { es: "Equipo trabajando", en: "Team working" },
+    review: { es: "Esperando tu revisión", en: "Waiting for your review" },
+    blocked: { es: "Necesita atención", en: "Needs attention" },
+  };
+  const projectStatus =
+    statusLabels[project?.status || "idle"]?.[locale] || project?.status || "";
+  const pendingTodoCount =
+    project?.userTodos?.filter((todo) => todo.status !== "done").length ?? 0;
 
   if (phase === "boot") {
     return (
@@ -510,6 +568,7 @@ export default function App() {
           onReconnect={() => void ping()}
         />
         <BootScreen
+          locale={locale}
           onEnter={() => {
             void enterOffice();
           }}
@@ -555,155 +614,278 @@ export default function App() {
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex flex-wrap items-center gap-2 border-b border-cream/15 bg-ink/50 px-3 py-2">
-          <div className="font-pixel text-[9px] text-sun">LA AGENCIA</div>
-          <div className="text-xs text-cream/70 truncate max-w-[200px]">
-            {project?.name} · {project?.status}
-          </div>
-          <div className="flex-1" />
-          <button
-            type="button"
-            className="text-[10px] text-cream/60 underline"
-            onClick={() => setLocale((l) => (l === "es" ? "en" : "es"))}
-          >
-            {locale === "es" ? "EN" : "ES"}
-          </button>
-          <button
-            type="button"
-            className="hud-btn"
-            title={
-              subConnected
-                ? "Música ambiente (lo-fi)"
-                : "Conecta una cuenta para activar la música"
-            }
-            onClick={() => {
-              if (!subConnected) return;
-              void toggleAmbientMusic(true).then((on) => setMusicOn(on));
-            }}
-          >
-            <Music className="h-3 w-3" />{" "}
-            {musicOn || isMusicPlaying() ? "♪" : "–"}
-          </button>
-          <button
-            type="button"
-            className="hud-btn"
-            onClick={() => setShowCost(true)}
-          >
-            <Wallet className="h-3 w-3" /> $
-          </button>
-          <button
-            type="button"
-            className="hud-btn"
-            onClick={() => setShowTodos((v) => !v)}
-          >
-            <ListTodo className="h-3 w-3" /> {t(locale, "todos")}
-          </button>
-          <button
-            type="button"
-            className="hud-btn"
-            onClick={() => setShowSprints((v) => !v)}
-          >
-            <LayoutList className="h-3 w-3" /> {t(locale, "sprints")}
-          </button>
-          <button
-            type="button"
-            className="hud-btn"
-            onClick={() => setShowLibrary(true)}
-          >
-            <Library className="h-3 w-3" />{" "}
-            {locale === "en" ? "Library" : "Biblioteca"}
-          </button>
-          <button
-            type="button"
-            className="hud-btn"
-            onClick={() => setShowAgents(true)}
-          >
-            <Users className="h-3 w-3" /> {t(locale, "team")}
-          </button>
-          <button
-            type="button"
-            className="hud-btn"
-            onClick={() => setShowSettings(true)}
-          >
-            <Settings className="h-3 w-3" /> {t(locale, "settings")}
-          </button>
-        </header>
-
-        <div className="flex min-h-0 flex-1 gap-2 p-2">
-          <div className="relative flex min-w-0 flex-1 flex-col items-center justify-center">
-            <div className="arcade-frame relative w-full max-w-[920px]">
-              <OfficeEngine
-                ref={engineRef}
-                npcs={npcs}
-                playerPalette={PLAYER_PALETTE}
-                playerAccessory="none"
-                poPalette={PO_PALETTE}
-                onInteract={handleInteract}
-                controlsEnabled={
-                  !showSettings && !showAgents && !showLibrary && online
-                }
-              />
-              <div className="scanlines pointer-events-none absolute inset-0" />
-
-              {/* Dept labels */}
-              {DEPARTMENT_LABELS.map((d) => (
-                <div
-                  key={d.id}
-                  className="pointer-events-none absolute font-pixel text-[5px] text-cream/50"
-                  style={{
-                    left: `${(((d.x * 16) / CANVAS_W) * 100).toFixed(2)}%`,
-                    top: `${(((d.y * 16) / CANVAS_H) * 100).toFixed(2)}%`,
-                  }}
+        <header className="app-header">
+          <div className="min-w-0">
+            <div className="flex items-center gap-3">
+              <div className="font-pixel text-[10px] text-sun">LA AGENCIA</div>
+              <div className="truncate text-base font-semibold text-cream">
+                {projectDisplayName}
+              </div>
+              {isExampleProject && (
+                <span
+                  className="sample-note"
+                  title={
+                    locale === "en"
+                      ? "This project contains sample data"
+                      : "Este proyecto contiene datos de ejemplo"
+                  }
                 >
-                  {locale === "en" ? d.labelEn : d.label}
-                </div>
-              ))}
-
-              {/* Leader name tags */}
-              {npcs
-                .filter((n) => n.interactable !== false)
-                .map((n) => {
-                  const slot = DESK_SLOTS[n.slotIndex];
-                  if (!slot) return null;
-                  return (
-                    <div
-                      key={n.id}
-                      className="npc-tag"
-                      style={{
-                        left: `${(((slot.x * 16 + 8) / CANVAS_W) * 100).toFixed(2)}%`,
-                        top: `${(((slot.y * 16 + 18) / CANVAS_H) * 100).toFixed(2)}%`,
-                      }}
-                    >
-                      <span className="tag-name">{n.displayName || n.id}</span>
-                      <br />
-                      <span className="tag-role">
-                        {locale === "en"
-                          ? LEADER_META[n.id]?.roleEn
-                          : LEADER_META[n.id]?.role}
-                      </span>
-                    </div>
-                  );
-                })}
-              <div
-                className="npc-tag"
-                style={{
-                  left: `${(((PO_SLOT.x * 16 + 8) / CANVAS_W) * 100).toFixed(2)}%`,
-                  top: `${(((PO_SLOT.y * 16 + 18) / CANVAS_H) * 100).toFixed(2)}%`,
+                  {locale === "en" ? "Sample" : "Ejemplo"}
+                </span>
+              )}
+            </div>
+            <div className="mt-1 text-sm font-medium text-cream/85">
+              {projectStatus}
+            </div>
+          </div>
+          <div
+            className="app-actions"
+            aria-label={
+              locale === "en" ? "Project actions" : "Acciones del proyecto"
+            }
+          >
+            <div className="app-action-group app-action-contextual">
+              <button
+                type="button"
+                className="hud-btn hud-btn-contextual"
+                aria-label={t(locale, "todos")}
+                aria-pressed={showTodos}
+                onClick={() => {
+                  setShowTodos((value) => !value);
+                  setShowSprints(false);
                 }}
               >
-                <span className="tag-name">Pau</span>
-                <br />
-                <span className="tag-role">PO</span>
+                <ListTodo className="h-4 w-4" />
+                <span className="action-label">{t(locale, "todos")}</span>
+                {pendingTodoCount > 0 && (
+                  <span
+                    className="action-count"
+                    aria-label={`${pendingTodoCount}`}
+                  >
+                    {pendingTodoCount}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            <div className="app-action-group app-action-primary">
+              <button
+                type="button"
+                className="hud-btn hud-btn-primary"
+                aria-label={t(locale, "sprints")}
+                aria-pressed={showSprints}
+                onClick={() => {
+                  setShowSprints((value) => !value);
+                  setShowTodos(false);
+                }}
+              >
+                <LayoutList className="h-4 w-4" />
+                <span className="action-label">{t(locale, "sprints")}</span>
+              </button>
+              <button
+                type="button"
+                className="hud-btn hud-btn-primary"
+                aria-label={t(locale, "team")}
+                onClick={() => setShowAgents(true)}
+              >
+                <Users className="h-4 w-4" />
+                <span className="action-label">{t(locale, "team")}</span>
+              </button>
+              <button
+                type="button"
+                className="hud-btn hud-btn-primary"
+                aria-label={t(locale, "settings")}
+                onClick={() => setShowSettings(true)}
+              >
+                <Settings className="h-4 w-4" />
+                <span className="action-label">{t(locale, "settings")}</span>
+              </button>
+            </div>
+
+            <div className="app-action-group app-action-secondary">
+              <button
+                type="button"
+                className="hud-btn"
+                aria-label={locale === "en" ? "Costs" : "Costos"}
+                onClick={() => setShowCost(true)}
+              >
+                <Wallet className="h-4 w-4" />
+                <span className="action-label">
+                  {locale === "en" ? "Costs" : "Costos"}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="hud-btn"
+                aria-label={locale === "en" ? "Library" : "Biblioteca"}
+                onClick={() => setShowLibrary(true)}
+              >
+                <Library className="h-4 w-4" />
+                <span className="action-label">
+                  {locale === "en" ? "Library" : "Biblioteca"}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="hud-btn"
+                aria-label={`${locale === "en" ? "Ambient" : "Ambiente"}: ${
+                  musicOn || isMusicPlaying()
+                    ? locale === "en"
+                      ? "on"
+                      : "activo"
+                    : locale === "en"
+                      ? "off"
+                      : "apagado"
+                }`}
+                title={
+                  subConnected
+                    ? locale === "en"
+                      ? "Ambient lo-fi sound"
+                      : "Música ambiente lo-fi"
+                    : locale === "en"
+                      ? "Connect an account to enable ambient sound"
+                      : "Conecta una cuenta para activar la música"
+                }
+                onClick={() => {
+                  if (!subConnected) return;
+                  void toggleAmbientMusic(true).then((on) => setMusicOn(on));
+                }}
+              >
+                <Music className="h-4 w-4" />
+                <span className="action-label">
+                  {locale === "en" ? "Ambient" : "Ambiente"}
+                </span>
+                <span className="sr-only">
+                  {musicOn || isMusicPlaying()
+                    ? locale === "en"
+                      ? "on"
+                      : "activo"
+                    : locale === "en"
+                      ? "off"
+                      : "apagado"}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="language-btn"
+                onClick={() => setLocale((l) => (l === "es" ? "en" : "es"))}
+                aria-label={
+                  locale === "es" ? "Cambiar a inglés" : "Switch to Spanish"
+                }
+              >
+                {locale === "es" ? "EN" : "ES"}
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <div className="workspace-layout">
+          <main className="relative flex min-w-0 flex-1 flex-col items-center">
+            <section className="location-bar" aria-label={t(locale, "rooms")}>
+              <div className="min-w-0 flex-1">
+                <div
+                  className="text-xs font-semibold text-cream"
+                  data-testid="current-area"
+                >
+                  {locale === "en" ? currentArea.labelEn : currentArea.label}
+                </div>
+                <div className="mt-1 text-sm leading-relaxed text-cream/85">
+                  {locale === "en"
+                    ? currentArea.purposeEn
+                    : currentArea.purpose}
+                </div>
               </div>
+              <nav className="room-links" aria-label={t(locale, "goToRoom")}>
+                {DEPARTMENT_AREAS.map((area) => (
+                  <button
+                    key={area.id}
+                    type="button"
+                    className={
+                      currentAreaId === area.id
+                        ? "room-link room-link-active"
+                        : "room-link"
+                    }
+                    onClick={() =>
+                      engineRef.current?.walkTo(area.entry.x, area.entry.y)
+                    }
+                    title={locale === "en" ? area.purposeEn : area.purpose}
+                  >
+                    <span
+                      className="room-link-dot"
+                      style={{ backgroundColor: ROOM_VISUALS[area.id].accent }}
+                      aria-hidden="true"
+                    />
+                    {locale === "en" ? area.labelEn : area.label}
+                  </button>
+                ))}
+              </nav>
+            </section>
+
+            <div className="arcade-frame relative w-full max-w-[820px]">
+              <div className="office-viewport" ref={mapViewportRef}>
+                <OfficeEngine
+                  ref={engineRef}
+                  npcs={npcs}
+                  playerPalette={PLAYER_PALETTE}
+                  playerAccessory="none"
+                  poPalette={PO_PALETTE}
+                  onInteract={handleInteract}
+                  onAreaChange={handleAreaChange}
+                  onPlayerMove={setPlayerTile}
+                  locale={locale}
+                  poDisplayName={TEAM_BY_ID.pau.name}
+                  poRoleLabel={
+                    locale === "en" ? "Project Manager" : "PM del proyecto"
+                  }
+                  controlsEnabled={
+                    !showSettings &&
+                    !showAgents &&
+                    !showLibrary &&
+                    !showCost &&
+                    !perm &&
+                    !talkingTo &&
+                    online
+                  }
+                />
+              </div>
+
+              <OfficeMiniMap
+                locale={locale}
+                currentAreaId={currentAreaId}
+                playerTile={playerTile}
+              />
+
+              {arrivalArea && (
+                <div className="arrival-toast" role="status" aria-live="polite">
+                  <span
+                    className="arrival-symbol"
+                    style={{
+                      backgroundColor: ROOM_VISUALS[arrivalArea.id].accent,
+                    }}
+                    aria-hidden="true"
+                  >
+                    {ROOM_VISUALS[arrivalArea.id].symbol}
+                  </span>
+                  <span>
+                    <strong>
+                      {locale === "en" ? "You entered" : "Entraste a"}{" "}
+                      {locale === "en"
+                        ? arrivalArea.labelEn
+                        : arrivalArea.label}
+                    </strong>
+                    <span>
+                      {locale === "en"
+                        ? arrivalArea.purposeEn
+                        : arrivalArea.purpose}
+                    </span>
+                  </span>
+                </div>
+              )}
 
               {talkingTo && (
                 <PokemonDialogue
                   speakerName={
-                    talkingTo === "hint"
-                      ? "…"
-                      : locale === "en"
-                        ? speaker?.nameEn || talkingTo
-                        : speaker?.name || talkingTo
+                    talkingTo === "hint" ? "…" : speaker?.name || talkingTo
                   }
                   speakerRole={
                     talkingTo === "hint"
@@ -724,133 +906,163 @@ export default function App() {
                   placeholder={t(locale, "typeHere")}
                   sendLabel={t(locale, "send")}
                   talkingToLabel={t(locale, "talkingTo")}
+                  closeLabel={locale === "en" ? "Close" : "Cerrar"}
+                  busyLabel={
+                    locale === "en"
+                      ? "Preparing an answer…"
+                      : "Preparando respuesta…"
+                  }
+                  readOnly={!speaker?.talksToUser}
                 />
               )}
             </div>
-            <div className="mt-2 text-center font-pixel text-[7px] text-cream/50">
-              {t(locale, "talkHint")}
-              {agentCount ? ` · ${agentCount}` : ""}
+            <div className="map-help">
+              <span>{t(locale, "talkHint")}</span>
+              {agentCount > 0 && (
+                <span>
+                  {locale === "en"
+                    ? `${agentCount} specialists available`
+                    : `${agentCount} especialistas disponibles`}
+                </span>
+              )}
             </div>
-            {events.length > 0 && (
-              <div className="mt-1 max-h-12 w-full max-w-[920px] overflow-auto text-[10px] text-sky">
-                {events.slice(-3).map((e, i) => (
-                  <div key={i}>▸ {e}</div>
-                ))}
-              </div>
-            )}
-          </div>
+            <OfficeActivityBar
+              locale={locale}
+              activeAreaIds={activeAreaIds}
+              currentAreaId={currentAreaId}
+              projectStatus={project?.status || "idle"}
+              latestEvent={events.at(-1)}
+            />
+          </main>
 
-          {/* Right: sprints + todos */}
-          <div className="flex w-full max-w-sm shrink-0 flex-col gap-2 overflow-hidden sm:w-[320px]">
-            {showSprints && project && (
-              <div className="min-h-0 flex-1 overflow-hidden">
-                <SprintPanel
-                  project={project}
-                  locale={locale}
-                  busy={busy}
-                  onPlan={() => void plan()}
-                  onRun={(id) => void run(id)}
-                  preview={preview}
-                  onStartPreview={() => {
-                    void api
-                      .startPreview(project.id)
-                      .then((result) => setPreview(result.preview))
-                      .catch((error) =>
-                        alert(
-                          error instanceof Error
-                            ? error.message
-                            : "No se pudo iniciar la preview",
-                        ),
-                      );
-                  }}
-                  onSharePreview={() => {
-                    void api
-                      .requestPreviewShare(project.id)
-                      .catch((error) =>
-                        alert(
-                          error instanceof Error
-                            ? error.message
-                            : "No se pudo solicitar el enlace",
-                        ),
-                      );
-                  }}
-                  onStopShare={() => {
-                    void api.stopPreviewShare(project.id).then(() => {
+          {(showSprints || showTodos) && (
+            <aside className="work-drawer">
+              {showSprints && project && (
+                <div className="min-h-0 flex-1 overflow-hidden">
+                  <SprintPanel
+                    project={project}
+                    locale={locale}
+                    busy={busy}
+                    onPlan={() => void plan()}
+                    onRun={(id) => void run(id)}
+                    preview={preview}
+                    onStartPreview={() => {
                       void api
-                        .preview(project.id)
-                        .then((result) => setPreview(result.preview));
-                    });
-                  }}
-                  onFeedback={(id, decision, comment) => {
-                    void (async () => {
-                      setBusy(true);
-                      try {
-                        const { project: p } = await api.feedback(
-                          project.id,
-                          id,
-                          decision,
-                          comment,
+                        .startPreview(project.id)
+                        .then((result) => {
+                          if (result.preview) setPreview(result.preview);
+                        })
+                        .catch((error) =>
+                          alert(
+                            error instanceof Error
+                              ? error.message
+                              : "No se pudo iniciar la preview",
+                          ),
                         );
-                        setProject(p);
-                      } finally {
-                        setBusy(false);
-                      }
-                    })();
-                  }}
-                />
-              </div>
-            )}
-            {showTodos && project && (
-              <div className="pixel-panel max-h-56 overflow-auto p-3 text-sm text-ink">
-                <div className="font-pixel text-[9px] mb-2">
-                  {t(locale, "todos")}
+                    }}
+                    onSharePreview={() => {
+                      void api
+                        .requestPreviewShare(project.id)
+                        .catch((error) =>
+                          alert(
+                            error instanceof Error
+                              ? error.message
+                              : "No se pudo solicitar el enlace",
+                          ),
+                        );
+                    }}
+                    onStopShare={() => {
+                      void api.stopPreviewShare(project.id).then(() => {
+                        void api
+                          .preview(project.id)
+                          .then((result) => setPreview(result.preview));
+                      });
+                    }}
+                    onFeedback={(id, decision, comment) => {
+                      void (async () => {
+                        setBusy(true);
+                        try {
+                          const { project: p } = await api.feedback(
+                            project.id,
+                            id,
+                            decision,
+                            comment,
+                          );
+                          setProject(p);
+                        } finally {
+                          setBusy(false);
+                        }
+                      })();
+                    }}
+                  />
                 </div>
-                {!(project.userTodos && project.userTodos.length) && (
-                  <p className="text-xs text-ink-soft">
-                    {t(locale, "noTodos")}
+              )}
+              {showTodos && project && (
+                <section className="pixel-panel h-full overflow-auto p-4 text-sm text-ink">
+                  <h2 className="text-lg font-semibold">
+                    {t(locale, "todos")}
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed text-ink-soft">
+                    {locale === "en"
+                      ? "Only steps that require your participation appear here."
+                      : "Aquí aparecen solo los pasos que necesitan tu participación."}
                   </p>
-                )}
-                {project.userTodos?.map((todo) => (
-                  <div
-                    key={todo.id}
-                    className="mb-2 border-2 border-ink/20 p-2"
-                  >
-                    <div className="font-semibold text-xs">
-                      {todo.status === "done" ? "☑" : "☐"} {todo.title}
+                  {!(project.userTodos && project.userTodos.length) && (
+                    <p className="mt-4 text-sm leading-relaxed text-ink-soft">
+                      {t(locale, "noTodos")}
+                    </p>
+                  )}
+                  {project.userTodos?.map((todo) => (
+                    <div
+                      key={todo.id}
+                      className="mt-4 border border-ink/25 p-3"
+                    >
+                      <div className="text-sm font-semibold">
+                        <span className="mr-2 text-xs text-ink-soft">
+                          {todo.status === "done"
+                            ? locale === "en"
+                              ? "Done"
+                              : "Listo"
+                            : locale === "en"
+                              ? "Pending"
+                              : "Pendiente"}
+                        </span>
+                        {todo.title}
+                      </div>
+                      {todo.link && (
+                        <a
+                          className="text-[10px] text-blue-700 underline break-all"
+                          href={todo.link}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          {todo.link}
+                        </a>
+                      )}
+                      <ol className="mt-2 list-decimal space-y-1 pl-4 text-xs leading-relaxed">
+                        {todo.steps.map((s, i) => (
+                          <li key={i}>{s}</li>
+                        ))}
+                      </ol>
+                      {todo.status !== "done" && (
+                        <button
+                          type="button"
+                          className="pixel-btn mt-3"
+                          onClick={() => {
+                            void api
+                              .completeTodo(project.id, todo.id)
+                              .then(setProject);
+                          }}
+                        >
+                          {t(locale, "markDone")}
+                        </button>
+                      )}
                     </div>
-                    {todo.link && (
-                      <a
-                        className="text-[10px] text-blue-700 underline break-all"
-                        href={todo.link}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        {todo.link}
-                      </a>
-                    )}
-                    <ol className="mt-1 list-decimal pl-4 text-[11px]">
-                      {todo.steps.map((s, i) => (
-                        <li key={i}>{s}</li>
-                      ))}
-                    </ol>
-                    {todo.status !== "done" && (
-                      <button
-                        type="button"
-                        className="pixel-btn mt-1 text-[7px]"
-                        onClick={() => {
-                          void api
-                            .completeTodo(project.id, todo.id)
-                            .then(setProject);
-                        }}
-                      >
-                        {t(locale, "markDone")}
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+                  ))}
+                </section>
+              )}
+            </aside>
+          )}
         </div>
       </div>
 
@@ -867,6 +1079,17 @@ export default function App() {
                   project
                 ) {
                   const result = await api.confirmPreviewShare(
+                    project.id,
+                    perm.id,
+                  );
+                  setPreview(result.preview);
+                }
+                if (
+                  decision !== "deny" &&
+                  perm.kind === "shell_dangerous" &&
+                  project
+                ) {
+                  const result = await api.confirmPreviewStart(
                     project.id,
                     perm.id,
                   );
@@ -928,7 +1151,12 @@ export default function App() {
       {showAgents && project && (
         <AgentsPanel
           hired={project.hiredAgentIds}
+          locale={locale}
           onClose={() => setShowAgents(false)}
+          onVisitArea={(areaId) => {
+            const area = OFFICE_AREAS.find((item) => item.id === areaId);
+            if (area) engineRef.current?.walkTo(area.entry.x, area.entry.y);
+          }}
           onHire={(ids) => {
             void api.hire(project.id, ids).then((p) => {
               setProject(p);
@@ -938,15 +1166,6 @@ export default function App() {
           }}
         />
       )}
-
-      <style>{`
-        .hud-btn {
-          display: inline-flex; align-items: center; gap: 4px;
-          border: 2px solid #fffdf5; background: #fffdf5; color: #22223b;
-          padding: 4px 8px; font-size: 10px; cursor: pointer;
-        }
-        .hud-btn:hover { background: #f3ead8; }
-      `}</style>
     </div>
   );
 }

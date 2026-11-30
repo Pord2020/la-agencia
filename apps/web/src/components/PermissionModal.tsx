@@ -27,7 +27,7 @@ export function PermissionModal({
   ) => void;
 }) {
   return (
-    <div className="absolute inset-0 z-[60] flex items-center justify-center bg-ink/70 p-4 backdrop-blur-sm">
+    <div className="modal-layer absolute inset-0 z-[60] flex items-center justify-center p-4">
       <div className="pixel-panel w-full max-w-md p-5 text-ink">
         <div className="font-pixel text-[10px] mb-2">Permiso del equipo</div>
         <h3 className="text-base font-semibold mb-2">{request.title}</h3>

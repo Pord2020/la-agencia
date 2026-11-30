@@ -202,7 +202,7 @@ describe("LLM client", () => {
       vi.fn(async () => new Response("anthropic denied", { status: 429 })),
     );
     await expect(chatCompletion(settings("anthropic"), [])).rejects.toThrow(
-      "Anthropic error 429",
+      "LLM_PROVIDER_ERROR",
     );
 
     vi.stubGlobal(
@@ -211,7 +211,7 @@ describe("LLM client", () => {
     );
     await expect(
       chatCompletion(settings("xai"), [{ role: "user", content: "hola" }]),
-    ).rejects.toThrow("LLM error 401");
+    ).rejects.toThrow("LLM_PROVIDER_ERROR");
     await expect(
       chatCompletion(
         {

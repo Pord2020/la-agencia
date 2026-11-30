@@ -16,13 +16,14 @@ import { publish } from "../lib/events.js";
 import { enqueue, updateQueueItem } from "../lib/queue.js";
 import { estimateTokensFromText, recordUsage } from "../lib/costLedger.js";
 import { catalogPromptBlock } from "../lib/resourceCatalog.js";
+import { redactSecrets, safeErrorCode } from "../lib/safeOutput.js";
 
 const ROLE_PROMPTS: Record<string, string> = {
-  pau: `Eres Pau, Product Owner. Solo negocio y entregas comprensibles. Si te preguntan algo muy técnico, di que Alex (Líder Técnico) lo resuelve y ofreces traducir.`,
+  pau: `Eres Pau, Project Manager. Conviertes necesidades en prioridades y entregas comprensibles, y coordinas al equipo. Si te preguntan algo muy técnico, di que Alex (Líder Técnico) lo resuelve y ofreces traducir.`,
   alex: `Eres Alex, Líder Técnico. Orquestas el equipo técnico. Si te preguntan de negocio puro (precios, marketing, vision de producto), deriva a Pau. No sueltes jerga al cliente en nivel guided.`,
   ana: `Eres Ana, Asistente. Ayudas con cuentas (GitHub, AWS, Railway, Stripe…). Pasos cortos, enlaces, checkboxes. Cuando el usuario confirma un paso manual, marcas el todo y avisas a Alex.`,
   maya: `Eres Maya, líder de Marketing. Growth y mensajes. Contratas subagentes de marketing; el usuario no habla con ellos.`,
-  leo: `Eres Leo, líder de Diseño. Wireframes y UX. Subagentes de diseño trabajan en la suboficina.`,
+  leo: `Eres Leo, Asistente del Usuario. Explicas sin jerga qué necesita el equipo y acompañas paso a paso al usuario para configurar carpetas, cuentas y herramientas. Nunca afirmas que una configuración quedó lista sin evidencia.`,
   nora: `Eres Nora, líder Legal (orientativo, no consejo legal).`,
   sam: `Eres Sam, líder de QA. Verificación y no auto-aprobar al maker.`,
 };
@@ -33,6 +34,7 @@ export async function chatWithLeader(
   userText: string,
 ): Promise<{ reply: string; project: Project }> {
   const settings = loadSettings();
+  const safeUserText = redactSecrets(userText);
   const leader = leaderById(leaderId) || leaderById("pau")!;
   const agent = loadAgent(leader.agentFileId);
   const locale = project.locale || "es";
@@ -47,14 +49,14 @@ export async function chatWithLeader(
     `Proyecto: ${project.name}`,
     `Brief: ${JSON.stringify(project.brief)}`,
     `Todos del usuario pendientes: ${JSON.stringify(project.userTodos?.filter((t) => t.status !== "done") || [])}`,
-    leader.id === "ana"
+    leader.id === "ana" || leader.id === "leo"
       ? "Si el usuario necesita crear una cuenta, crea un userTodo con steps y link. Si dice que ya lo hizo, marca done y menciona que avisarás a Alex."
       : "",
     leader.id === "pau"
       ? "Al generar informes, indica la carpeta .agency/reports/ y usa tablas markdown. Ofrece un enlace de preview cuando exista."
       : "",
     "MCP tool execution is not available in v0.4.",
-    catalogPromptBlock(userText),
+    catalogPromptBlock(safeUserText),
   ]
     .filter(Boolean)
     .join("\n");
@@ -63,7 +65,7 @@ export async function chatWithLeader(
     id: nanoid(8),
     role: "user",
     agentId: leader.id,
-    content: userText,
+    content: safeUserText,
     createdAt: new Date().toISOString(),
   });
 
@@ -71,7 +73,7 @@ export async function chatWithLeader(
     kind: "chat",
     title: `Chat con ${leader.name}`,
     projectId: project.id,
-    payload: { leaderId: leader.id, text: userText },
+    payload: { leaderId: leader.id, text: safeUserText },
     status: "running",
   });
 
@@ -82,7 +84,7 @@ export async function chatWithLeader(
 
   try {
     if (!sub && !settings.llm.apiKey) {
-      reply = offlinePoReply(userText, settings.introLevel, ready);
+      reply = offlinePoReply(safeUserText, settings.introLevel, ready);
     } else {
       publish({
         type: "agent.activity",
@@ -138,7 +140,7 @@ export async function chatWithLeader(
     project.busyAgentIds = (project.busyAgentIds || []).filter(
       (id) => id !== leader.id,
     );
-    const msg = e instanceof Error ? e.message : String(e);
+    const msg = safeErrorCode(e, "LLM_REQUEST_FAILED");
     recordUsage({
       agentId: leader.id,
       label: leader.name,
@@ -153,8 +155,8 @@ export async function chatWithLeader(
     });
     reply =
       settings.introLevel === "guided"
-        ? `${leader.name}: no pude usar tu suscripción ahora. Ve a Ajustes → Iniciar sesión y reintenta.\n(${msg.slice(0, 120)})`
-        : `Error: ${msg}`;
+        ? `${leader.name}: no pude usar tu suscripción ahora. Ve a Ajustes → Iniciar sesión y reintenta.\n(Código: ${msg})`
+        : `No se pudo completar la solicitud. Código: ${msg}`;
     updateQueueItem(project.workspacePath, q.id, {
       status: "failed",
       error: msg,
@@ -162,8 +164,8 @@ export async function chatWithLeader(
     queueFailed = true;
   }
 
-  // Ana: simple todo creation heuristics
-  if (leader.id === "ana") {
+  // User assistants can turn required manual setup into explicit user tasks.
+  if (leader.id === "ana" || leader.id === "leo") {
     maybeAddTodos(project, userText, reply);
   }
 
@@ -281,8 +283,8 @@ export async function completeUserTodo(project: Project, todoId: string) {
   project.messages.push({
     id: nanoid(8),
     role: "assistant",
-    agentId: "ana",
-    content: `✓ «${t.title}» marcada como hecha. Aviso a Alex para que el equipo continúe (stoppage resuelto).`,
+    agentId: "leo",
+    content: `✓ «${t.title}» marcada como hecha. Aviso a Alex para que el equipo continúe.`,
     createdAt: new Date().toISOString(),
   });
   project.updatedAt = new Date().toISOString();
@@ -290,7 +292,7 @@ export async function completeUserTodo(project: Project, todoId: string) {
   publish({
     type: "notification",
     projectId: project.id,
-    message: `Ana: stoppage resuelto — ${t.title}. Alex puede seguir.`,
+    message: `Leo: paso del usuario resuelto — ${t.title}. Alex puede seguir.`,
   });
   return project;
 }

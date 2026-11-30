@@ -45,7 +45,9 @@ const EXCLUDED_DIRECTORIES = new Set([
   "test-results",
 ]);
 const SECRET_FILE_PATTERN =
-  /(^|\/)(?:\.env(?:\.|$)|.*\.(?:key|pem|p12|pfx|keystore)$|credentials(?:\.json)?$)/i;
+  /(^|\/)(?:\.env(?:\.|$)|(?:\.npmrc|\.pypirc|\.git-credentials|id_[^/]+|authorized_keys|known_hosts)$|(?:\.ssh|\.aws|\.azure|\.config|\.docker)(?:\/|$)|.*\.(?:key|pem|p12|pfx|keystore)$|(?:credentials|auth|secrets|tokens?)(?:\.[^/]*)?$)/i;
+const SECRET_CONTENT_PATTERN =
+  /-----BEGIN [^-]*(?:PRIVATE KEY|SECRET)[^-]*-----|\b(?:sk-|xai-|gsk_|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_)[A-Za-z0-9_-]{16,}\b|\b(?:AWS_SECRET_ACCESS_KEY|GITHUB_TOKEN|NPM_TOKEN)\s*[:=]\s*[A-Za-z0-9_\-/+=]{12,}/;
 
 interface FileEntry {
   hash: string;
@@ -111,6 +113,10 @@ function manifest(root: string): Map<string, FileEntry> {
       if (stat.size > MAX_FILE_BYTES) {
         throw new Error(`STAGE_FILE_TOO_LARGE:${rel}`);
       }
+      const content = readFileSync(absolute, "utf8");
+      if (SECRET_CONTENT_PATTERN.test(content)) {
+        throw new Error(`STAGE_SECRET_REJECTED:${rel}`);
+      }
       totalBytes += stat.size;
       if (totalBytes > MAX_TOTAL_BYTES) {
         throw new Error("STAGE_WORKSPACE_TOO_LARGE");
@@ -137,6 +143,7 @@ export function prepareWorkspaceStage(
 ): WorkspaceStage {
   const originalWorkspace = assertSafeWorkspace(workspacePath);
   const baseline = manifest(originalWorkspace);
+  ensureDir(join(originalWorkspace, ".agency"));
   const stagingRoot = join(originalWorkspace, ".agency", "staging");
   ensureDir(stagingRoot);
   const safeTaskId =

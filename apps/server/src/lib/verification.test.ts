@@ -45,7 +45,7 @@ describe("workspace verification", () => {
     for (const entry of result.evidence) {
       expect(entry.path && existsSync(entry.path)).toBe(true);
     }
-  });
+  }, 30_000);
 
   it("blocks on the first failed command and keeps its log", async () => {
     const root = workspace({

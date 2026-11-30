@@ -76,6 +76,10 @@ export interface AgencySettings {
     /** Manual cursor hours limit if known */
     cursorHoursLimit?: number;
     cursorHoursUsed?: number;
+    /** Hard daily estimate cap for direct provider/API-key calls. */
+    dailyApiBudgetUsd?: number;
+    /** Maximum estimated input + output tokens for one model request. */
+    maxRequestTokens?: number;
   };
   workspacesRoot: string;
 }
@@ -372,6 +376,8 @@ export const DEFAULT_SETTINGS: AgencySettings = {
     warnAt: 0.8,
     blockHeavyAt: 0.9,
     pollMinutes: 15,
+    dailyApiBudgetUsd: 25,
+    maxRequestTokens: 12_000,
   },
   workspacesRoot: "",
 };

@@ -105,7 +105,7 @@ describe("ResourceCatalogPanel", () => {
 
     expect(await screen.findByText("openai/skills · docs")).toBeInTheDocument();
     expect(
-      screen.getByText(/Revisa la licencia propia del skill/),
+      screen.getByText(/comprueba la licencia propia del skill/i),
     ).toBeInTheDocument();
     expect(
       screen.getByText(/Nada se instala automáticamente/),

@@ -11,3 +11,5 @@ process.env.LA_AGENCIA_CONFIG_DIR = mkdtempSync(
 process.env.AGENCY_SESSION_TOKEN =
   "test-session-token-that-is-at-least-32-characters";
 process.env.LA_AGENCIA_FAKE_ADAPTER = "1";
+process.env.LA_AGENCIA_ALLOWED_LLM_HOSTS =
+  "custom.example.test,models.example.test";

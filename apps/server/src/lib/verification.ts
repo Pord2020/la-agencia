@@ -14,8 +14,33 @@ import type { SprintTask } from "@la-agencia/shared";
 import { assertSafeWorkspace, ensureDir } from "./paths.js";
 import { estimateTokensFromText, recordUsage } from "./costLedger.js";
 import { npmCommand } from "./npmCommand.js";
+import { redactSecrets } from "./safeOutput.js";
 
 const execFileAsync = promisify(execFile);
+
+function verificationEnvironment(workspace: string): NodeJS.ProcessEnv {
+  ensureDir(join(workspace, ".agency"));
+  const isolatedHome = join(workspace, ".agency", "verification-home");
+  ensureDir(isolatedHome);
+  return {
+    PATH: process.env.PATH || "",
+    LANG: process.env.LANG || "C.UTF-8",
+    LC_ALL: process.env.LC_ALL || "C.UTF-8",
+    CI: "true",
+    GIT_TERMINAL_PROMPT: "0",
+    HOME: isolatedHome,
+    USERPROFILE: isolatedHome,
+    TMPDIR: isolatedHome,
+    TEMP: isolatedHome,
+    TMP: isolatedHome,
+    ...(process.platform === "win32"
+      ? {
+          SystemRoot: process.env.SystemRoot,
+          ComSpec: process.env.ComSpec,
+        }
+      : {}),
+  };
+}
 
 interface VerificationCommand {
   bin: string;
@@ -79,6 +104,7 @@ export async function verifyWorkspace(input: {
 }): Promise<{ ok: boolean; evidence: NonNullable<SprintTask["evidence"]> }> {
   const workspace = assertSafeWorkspace(input.workspace);
   const commands = detectCommands(workspace);
+  ensureDir(join(workspace, ".agency"));
   const reportsDir = join(workspace, ".agency", "verification");
   ensureDir(reportsDir);
   const evidence: NonNullable<SprintTask["evidence"]> = [];
@@ -107,12 +133,15 @@ export async function verifyWorkspace(input: {
           cwd: workspace,
           timeout: 5 * 60_000,
           maxBuffer: 4 * 1024 * 1024,
-          env: { ...process.env, CI: "true" },
+          env: verificationEnvironment(workspace),
           signal: input.signal,
         },
       );
-      const output = `${stdout}\n${stderr}`.trim();
-      writeFileSync(logPath, `${output}\n`, "utf8");
+      const output = redactSecrets(`${stdout}\n${stderr}`.trim());
+      writeFileSync(logPath, `${output}\n`, {
+        encoding: "utf8",
+        mode: 0o600,
+      });
       recordUsage({
         agentId: "qa-verifier",
         label: "QA Verifier",
@@ -131,8 +160,13 @@ export async function verifyWorkspace(input: {
         summary: `${command.label} pasó correctamente.`,
       });
     } catch (error) {
-      const output = error instanceof Error ? error.message : String(error);
-      writeFileSync(logPath, `${output}\n`, "utf8");
+      const output = redactSecrets(
+        error instanceof Error ? error.message : String(error),
+      );
+      writeFileSync(logPath, `${output}\n`, {
+        encoding: "utf8",
+        mode: 0o600,
+      });
       recordUsage({
         agentId: "qa-verifier",
         label: "QA Verifier",
@@ -188,6 +222,6 @@ export function createWireframeArtifact(input: {
     "- Keyboard navigation and readable contrast are required.",
     "",
   ].join("\n");
-  writeFileSync(path, markdown, "utf8");
+  writeFileSync(path, markdown, { encoding: "utf8", mode: 0o600 });
   return path;
 }

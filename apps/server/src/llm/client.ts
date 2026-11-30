@@ -16,6 +16,12 @@ import {
   rmSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
+import {
+  assertModelBudget,
+  assertRequestSize,
+  MAX_MODEL_OUTPUT_TOKENS,
+  releaseModelBudget,
+} from "../lib/costLedger.js";
 
 const execFileAsync = promisify(execFile);
 enrichPath();
@@ -216,7 +222,10 @@ export async function subscriptionChat(
     if (/auth|login|not logged|unauthorized|sign in/i.test(msg)) {
       throw new Error("ADAPTER_NOT_LOGGED_IN", { cause: e });
     }
-    throw new Error(msg.slice(0, 300), { cause: e });
+    if (msg === "EMPTY_RESPONSE") {
+      throw new Error("EMPTY_RESPONSE", { cause: e });
+    }
+    throw new Error("ADAPTER_COMMAND_FAILED", { cause: e });
   } finally {
     rmSync(runtimeDirectory, { recursive: true, force: true });
   }
@@ -321,6 +330,56 @@ function baseUrl(settings: AgencySettings): string {
   }
 }
 
+const PROVIDER_HOSTS: Partial<
+  Record<AgencySettings["llm"]["provider"], string>
+> = {
+  openai: "api.openai.com",
+  anthropic: "api.anthropic.com",
+  xai: "api.x.ai",
+  groq: "api.groq.com",
+  kimi: "api.moonshot.ai",
+};
+
+/** Rejects credential sinks and arbitrary internal destinations. */
+export function validateLlmBaseUrl(settings: AgencySettings): void {
+  if (!settings.llm.baseUrl) return;
+  let parsed: URL;
+  try {
+    parsed = new URL(settings.llm.baseUrl);
+  } catch {
+    throw new Error("LLM_BASE_URL_INVALID");
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    throw new Error("LLM_BASE_URL_UNSAFE");
+  }
+  const configuredHosts = (process.env.LA_AGENCIA_ALLOWED_LLM_HOSTS || "")
+    .split(",")
+    .map((host) => host.trim().toLowerCase())
+    .filter(Boolean);
+  const allowedHost =
+    PROVIDER_HOSTS[settings.llm.provider] ||
+    configuredHosts.includes(parsed.hostname);
+  if (
+    typeof allowedHost === "string"
+      ? parsed.hostname !== allowedHost
+      : !allowedHost
+  ) {
+    throw new Error("LLM_BASE_URL_NOT_ALLOWED");
+  }
+  if (
+    settings.llm.provider === "custom" &&
+    !configuredHosts.includes(parsed.hostname)
+  ) {
+    throw new Error("LLM_BASE_URL_NOT_ALLOWED");
+  }
+}
+
 /**
  * Chat principal de La Agencia.
  * 1) Suscripción del usuario vía CLI (default, 0% TI)
@@ -331,9 +390,12 @@ export async function chatCompletion(
   messages: ChatTurn[],
   opts?: { tier?: ModelTier; temperature?: number; forceAdapter?: AdapterId },
 ): Promise<string> {
+  validateLlmBaseUrl(settings);
+  const prompt = composePrompt(messages);
   const adapter =
     opts?.forceAdapter || (await pickSubscriptionAdapter(settings));
   if (adapter) {
+    assertRequestSize(settings, prompt);
     try {
       return await subscriptionChat(adapter, messages);
     } catch (e) {
@@ -353,31 +415,44 @@ export async function chatCompletion(
     throw new Error(adapter ? "ADAPTER_CHAT_FAILED" : "NO_SUBSCRIPTION");
   }
 
-  const model = resolveModel(settings, opts?.tier);
-  if (settings.llm.provider === "anthropic") {
-    return anthropicChat(key, model, messages, opts?.temperature ?? 0.4);
-  }
+  const budgetReservation = assertModelBudget(settings, prompt);
 
-  const res = await fetch(`${baseUrl(settings)}/chat/completions`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${key}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model,
-      messages,
-      temperature: opts?.temperature ?? 0.4,
-    }),
-  });
-  if (!res.ok) {
-    const t = await res.text();
-    throw new Error(`LLM error ${res.status}: ${t.slice(0, 400)}`);
+  try {
+    const model = resolveModel(settings, opts?.tier);
+    if (settings.llm.provider === "anthropic") {
+      return await anthropicChat(
+        key,
+        model,
+        messages,
+        opts?.temperature ?? 0.4,
+      );
+    }
+
+    const res = await fetch(`${baseUrl(settings)}/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        temperature: opts?.temperature ?? 0.4,
+        max_tokens: MAX_MODEL_OUTPUT_TOKENS,
+      }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!res.ok) {
+      await res.arrayBuffer();
+      throw new Error("LLM_PROVIDER_ERROR");
+    }
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    return data.choices?.[0]?.message?.content?.trim() || "";
+  } finally {
+    releaseModelBudget(budgetReservation);
   }
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  return data.choices?.[0]?.message?.content?.trim() || "";
 }
 
 async function anthropicChat(
@@ -403,15 +478,16 @@ async function anthropicChat(
     },
     body: JSON.stringify({
       model,
-      max_tokens: 2048,
+      max_tokens: MAX_MODEL_OUTPUT_TOKENS,
       temperature,
       system: system || undefined,
       messages: rest.length ? rest : [{ role: "user", content: "Hola" }],
     }),
+    signal: AbortSignal.timeout(60_000),
   });
   if (!res.ok) {
-    const t = await res.text();
-    throw new Error(`Anthropic error ${res.status}: ${t.slice(0, 400)}`);
+    await res.arrayBuffer();
+    throw new Error("LLM_PROVIDER_ERROR");
   }
   const data = (await res.json()) as {
     content?: Array<{ type: string; text?: string }>;
@@ -434,7 +510,7 @@ export function offlinePoReply(
 
   if (installed.length === 0) {
     return [
-      "¡Hola! Soy **Pau**, tu Product Owner.",
+      "¡Hola! Soy **Pau**, tu Project Manager.",
       "",
       "Para que pueda trabajar contigo de verdad (como una consultora), necesitamos conectar **la cuenta que ya pagas** — ChatGPT, Claude, Grok, Cursor… No hace falta saber de programación.",
       "",

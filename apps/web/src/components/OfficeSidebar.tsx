@@ -27,17 +27,17 @@ export function OfficeSidebar({
 }) {
   return (
     <aside
-      className={`flex shrink-0 flex-col border-r-4 border-cream/20 bg-ink/90 transition-all ${
-        collapsed ? "w-10" : "w-48"
+      className={`flex shrink-0 flex-col border-r border-cream/15 bg-ink transition-[width] duration-150 ${
+        collapsed ? "w-11" : "w-56"
       }`}
     >
       <button
         type="button"
-        className="border-b border-cream/20 px-2 py-2 text-left font-pixel text-[8px] text-sun"
+        className="min-h-11 border-b border-cream/15 px-3 py-2 text-left text-xs font-semibold text-sun"
         onClick={onToggleCollapse}
         title={t(locale, "offices")}
       >
-        {collapsed ? "»" : `« ${t(locale, "offices")}`}
+        {collapsed ? "›" : `‹ ${t(locale, "offices")}`}
       </button>
       {!collapsed && (
         <>
@@ -46,21 +46,27 @@ export function OfficeSidebar({
               key={o.id}
               type="button"
               onClick={() => onSelect(o.id)}
-              className={`border-b border-cream/10 px-2 py-2 text-left text-xs ${
+              className={`border-b border-cream/10 px-3 py-3 text-left text-sm ${
                 activeId === o.id
                   ? "bg-sun/20 text-sun"
                   : "text-cream/80 hover:bg-cream/5"
               }`}
             >
-              <div className="font-semibold truncate">{o.name}</div>
-              <div className="text-[10px] opacity-70 truncate">
-                {o.adapterId || "—"} {o.projectId ? "· proyecto" : ""}
+              <div className="truncate font-semibold">{o.name}</div>
+              <div className="mt-1 truncate text-xs opacity-70">
+                {o.projectId
+                  ? locale === "en"
+                    ? "Project ready"
+                    : "Proyecto disponible"
+                  : locale === "en"
+                    ? "No project linked"
+                    : "Sin proyecto vinculado"}
               </div>
             </button>
           ))}
           <button
             type="button"
-            className="m-2 pixel-btn pixel-btn-primary text-[8px]"
+            className="pixel-btn pixel-btn-primary m-3"
             onClick={onNew}
           >
             {t(locale, "newOffice")}

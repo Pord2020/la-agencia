@@ -1,7 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 La Agencia contributors -->
 <!-- SPDX-License-Identifier: MIT -->
 
-# La Agencia — Desktop experimental (Tauri)
+# La Agencia — Desktop (Tauri)
 
 Esta es la opción para personas que no deberían tener que abrir una terminal ni
 recordar una URL local. Al abrir el icono:
@@ -37,10 +37,25 @@ abre Tauri.
 npm run desktop:build
 ```
 
-Los artefactos quedan en `src-tauri/target/release/bundle/`. Son experimentales
-y no están firmados por una identidad de plataforma en builds locales. El shell
-incluye updater con verificación criptográfica; el workflow público se niega a
-publicar si faltan la firma/notarización de plataforma o la clave del updater.
+Los artefactos quedan en `src-tauri/target/release/bundle/`. Los builds locales
+no están firmados por una identidad de plataforma. El shell conserva el updater
+con verificación criptográfica, pero no instala ni reinicia automáticamente: una
+actualización requiere una decisión humana y un paquete firmado.
+
+El comando local desactiva únicamente la generación de artefactos firmados del
+updater para que el instalador se pueda probar sin secretos de release. El
+workflow `desktop-release.yml` mantiene esa generación activa y falla cerrado
+si faltan las claves de firma.
+
+## Plataformas soportadas
+
+- Windows x64 (`windows-latest` en CI).
+- macOS Intel x86_64 (`macos-15-intel` en CI).
+- macOS Apple Silicon arm64 (`macos-14` en CI).
+
+Cada runner verifica `process.arch` antes de construir el sidecar. Un build
+exitoso en una arquitectura no certifica las otras: el workflow de release
+empaqueta, instala y arranca cada variante de macOS por separado.
 
 ## Componentes empaquetados
 

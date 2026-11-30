@@ -3,7 +3,14 @@
 
 import { homedir } from "node:os";
 import { join, parse, resolve } from "node:path";
-import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 
 const currentDirectory = resolve(process.cwd());
 const developmentRoot = existsSync(
@@ -32,7 +39,19 @@ export function defaultWorkspacesRoot(): string {
 }
 
 export function ensureDir(p: string) {
-  if (!existsSync(p)) mkdirSync(p, { recursive: true });
+  if (!existsSync(p)) {
+    mkdirSync(p, { recursive: true, mode: 0o700 });
+  }
+  const stat = lstatSync(p);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error("UNSAFE_DIRECTORY");
+  }
+  try {
+    chmodSync(p, 0o700);
+  } catch {
+    // Windows ACLs do not map cleanly to POSIX modes; the directory is still
+    // created by the current user and the caller remains single-owner local.
+  }
 }
 
 export function agencyDir(workspacePath: string) {
